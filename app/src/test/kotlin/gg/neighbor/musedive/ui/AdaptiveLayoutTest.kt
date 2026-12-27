@@ -92,6 +92,31 @@ class AdaptiveLayoutTest {
         assertEquals("Draft", sent)
     }
 
+    @Test fun busyComposerKeepsDraftAndBlocksImeUntilReady() {
+        val draft = mutableStateOf("")
+        val busy = mutableStateOf(true)
+        var sent = ""
+        compose.setContent {
+            Box(Modifier.size(320.dp, 480.dp)) {
+                MuseDiveTheme {
+                    val inputs = ready.copy(talk = if (busy.value) TalkPhase.THINKING else TalkPhase.IDLE)
+                    HomePanel(HomeModel.of(inputs),null,{},{},{},composer = {
+                        MessageBar(draft.value,!busy.value,{ draft.value=it },{ sent=draft.value },null,
+                            if (busy.value) gg.neighbor.musedive.R.string.cancel_turn else null) { busy.value=false }
+                    })
+                }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("Next")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.runOnIdle { assertEquals("",sent) }
+        compose.onNodeWithText("Cancel").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Next").assertIsDisplayed()
+        compose.runOnIdle { assertEquals("",sent) }
+        compose.onNodeWithText("Send").performClick()
+        assertEquals("Next",sent)
+    }
+
     @Test fun narrowLargeTextStacksLanguages() {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.8f)) {

@@ -9,7 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** What the owner allows right now. */
-data class OwnerPolicy(val paused: Boolean = false, val blockedPackages: Set<String> = emptySet()) {
+data class OwnerPolicy(val paused: Boolean = false, val blockedPackages: Set<String> = emptySet(), val deferUpdates:Boolean = false) {
     fun blocksAny(packages: Collection<String?>): Boolean = packages.any { it != null && it in blockedPackages }
 
     /** [snap] without anything of a blocked app: nothing at all when the active window is one. */
@@ -26,8 +26,9 @@ internal data class Expectation(
     val gone: String? = null,
     val pkg: String? = null,
     val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    val control: ControlGoal? = null,
 ) {
-    fun isEmpty(): Boolean = text == null && gone == null && pkg == null
+    fun isEmpty(): Boolean = control == null && text == null && gone == null && pkg == null
 
     companion object {
         const val DEFAULT_TIMEOUT_MS = 3_000L
@@ -72,19 +73,49 @@ internal class ActionResults(
     }
 
     val feedback = ActionFeedback()
-    data class Signature(val tree: Int, val state: VisualFrame.State?)
+    var messageStart = 0L
+    private val dslHistory = DslHistory(clock)
+    val navigation = LocalNavigation(phone)
+    val regions = RegionHistory()
+    private fun Expectation.accepts(s: ScreenSnapshot) =
+        (pkg==null || pkg==s.packageName) && control?.matches(s)!=false &&
+        (text==null || ScreenText.exactMatches(s.items,listOf(text)).isNotEmpty()) &&
+        (gone==null || ScreenText.exactMatches(s.items,listOf(gone)).isEmpty())
+
+    var compiled: PreparedExpectation? = null
+    var response = Params(JsonObject(emptyMap()))
+    fun clearDsl() = dslHistory.clear()
+
+    fun attachDsl(snap: ScreenSnapshot, out: MutableMap<String, JsonElement>, p: Params) {
+        val refs = ScreenDsl.attach(snap, out, p.string("prefer")?.take(100),
+            p.int("row_limit") ?: ScreenItems.MAX_ITEMS)
+        frames?.bind(refs)
+        out["compact"] = JsonPrimitive(true)
+        snap.packageName?.let { out["package"] = JsonPrimitive(it) }
+    }
+
+    fun finishDsl(p: Params, state: VisualFrame.State?, out: MutableMap<String, JsonElement>) {
+        history?.clear()
+        if (state != null && frames != null && frames.valid(state)) dslHistory.update(p, frames.key(state), out)
+        else clearDsl()
+    }
+    data class Signature(val tree: Int, val state: VisualFrame.State?, val anchors:List<Movement.Anchor> = emptyList())
     fun signatureOf(snap: ScreenSnapshot): Signature {
         val state = frames?.state(snap)
         return Signature(state?.tree ?: TreeSignature.of(snap), state)
     }
     suspend fun signature() = frames?.cachedSignature()?.let { Signature(it.tree, it) } ?: readable()?.let(::signatureOf)
 
-    fun attachToasts(snap: ScreenSnapshot, out: MutableMap<String, JsonElement>) {
+    fun attachToasts(snap: ScreenSnapshot, out: MutableMap<String, JsonElement>, action: Boolean = false) {
         val pkg = snap.packageName ?: return
         val policy = owner()
         if (snap.protectedContent || snap.incomplete || policy.paused || policy.blocksAny(snap.visiblePackages) ||
             pkg in policy.blockedPackages || ScreenSafety.privateWindow(snap.visiblePackages, pkg) ||
             ScreenSafety.risky(snap.items) || phone.activePackage() != pkg) return
+        if (action) {
+            val fresh = phone.messagesAfter(pkg, messageStart)
+            if (fresh.isNotEmpty()) out["new_toasts"] = kotlinx.serialization.json.JsonArray(fresh.map(::JsonPrimitive))
+        }
         val messages = phone.transientMessages(pkg)
         if (messages.isNotEmpty()) out["toasts"] = kotlinx.serialization.json.JsonArray(messages.map(::JsonPrimitive))
     }
@@ -97,11 +128,12 @@ internal class ActionResults(
         verified: Boolean = false,
         error: String? = null,
         expect: Expectation? = null,
+        scrollDirection: String? = null,
     ): JsonObject {
         val payload = LinkedHashMap(fields)
         val settleStart = clock.nowMs()
-        val settled: Boolean
-        val snap: ScreenSnapshot?
+        var settled: Boolean
+        var snap: ScreenSnapshot?
         if (expect != null && !expect.isEmpty() && error == null) {
             val outcome = awaitExpectation(expect)
             payload["expect_matched"] = JsonPrimitive(outcome.matched)
@@ -125,35 +157,89 @@ internal class ActionResults(
             snap = stable?.let(::filtered) ?: readable()
             if (stable != null) payload["stable_read_reused"] = JsonPrimitive(true)
         }
+        // A quiet skeleton is not ready. Await a single change, within the original cap.
+        if (expect == null && fixedMs == null && error == null && snap?.isLoading() == true) {
+            val left = Settle.CAP_MS - (clock.nowMs() - startMs)
+            val seen = phone.lastEventMs()
+            if (left > 0) phone.awaitChange(clock, seen, minOf(left, phone.speed.firstMs))
+            if (phone.lastEventMs() != seen) {
+                settled = Settle.waitForQuiet(phone, clock, startMs, verified = true)
+                snap = readable()
+            }
+            if (snap?.isLoading() == true) settled = false
+        }
+        if (expect?.control!=null && (snap==null || !settled || !expect.accepts(snap)))
+            payload["expect_matched"]=JsonPrimitive(false)
         onSettle((clock.nowMs() - settleStart).coerceAtLeast(0))
 
-        val rows = ScreenItems.collapseRows(snap?.items.orEmpty())
-        val texts = ScreenItems.toJson(rows, height = snap?.height ?: 0.0)
-        payload["texts"] = texts
-        if (snap != null && (snap.incomplete || texts.size < rows.size)) payload["truncated"] = JsonPrimitive(true)
+        val dsl = response.string("format") == "dsl" && snap != null && frames != null && !snap.protectedContent
+        val texts = if (!dsl) {
+            clearDsl()
+            val rows = ScreenItems.collapseRows(snap?.items.orEmpty())
+            ScreenItems.toJson(rows, height = snap?.height ?: 0.0).also {
+                payload["texts"] = it
+                if (snap != null && (snap.incomplete || it.size < rows.size)) payload["truncated"] = JsonPrimitive(true)
+            }
+        } else null
         payload["settled"] = JsonPrimitive(settled)
         if (before != null && snap != null) payload["screen_changed"] = JsonPrimitive(TreeSignature.of(snap) != before.tree)
         if (snap?.keyboardVisible == true) payload["keyboard_visible"] = JsonPrimitive(true)
         val state = snap?.let { frames?.state(it) }
-        feedback.record(before?.state, state, payload, error != null)
+        val loading = snap?.isLoading() == true
+        val boundary = scrollDirection != null && state != null && before?.state?.sameStructure(state) == true &&
+            settled && !loading && phone.scrollEvidence()?.let {
+                it.time > startMs && it.window == state.window && it.pkg == state.pkg && it.maxY > 0 &&
+                    ((scrollDirection == "down" && it.y == it.maxY) || (scrollDirection == "up" && it.y == 0))
+            } == true
+        navigation.learn(response,before?.state,state,snap,
+            settled && error==null && snap!=null && expect?.accepts(snap)==true && payload["expect_matched"]==JsonPrimitive(true) &&
+                payload["confirmed_pointer"]==JsonPrimitive(true),payload)
+        PageIntentResolver.annotate(phone,snap,payload,settled)
+        if (scrollDirection!=null) {
+            if (settled && !loading && snap!=null && !snap.incomplete && state!=null && before?.state?.pkg==state.pkg && before.state.window==state.window)
+                Movement.compare(before.anchors,Movement.anchors(snap),scrollDirection,phone.diagnostics)
+            val evidence=phone.scrollEvidence()
+            val effect=when {
+                boundary -> "boundary"
+                !settled || snap==null || snap.incomplete || state==null -> "unknown"
+                evidence!=null && evidence.time>startMs && evidence.pkg==state.pkg && evidence.window==state.window -> "scroll_event"
+                before?.state?.sameStructure(state)==false -> "structure_changed"
+                else -> "no_change"
+            }
+            phone.diagnostics?.mark("scroll_effect",effect)
+        }
+        feedback.record(before?.state, state, payload, error != null, loading, boundary, phone.homePackages(), expect?.pkg)
         if (payload["expect_matched"] == JsonPrimitive(false) || "loop_warning" in payload) {
             payload["next"] = JsonPrimitive(when {
-                payload["committed"] == JsonPrimitive(true) -> "verify_only_do_not_resubmit"
+                payload["next"] == JsonPrimitive("verify_only_do_not_resubmit") || payload["committed"] == JsonPrimitive(true) -> "verify_only_do_not_resubmit"
+                loading -> "wait_for_content"
                 snap == null || snap.incomplete -> "observe_again"
                 snap.visualFallbackSuggested || snap.items.isEmpty() -> "inspect_with_local_ocr"
                 else -> "replan_from_returned_screen"
             })
         }
         if (snap != null && frames != null) {
-            attachToasts(snap, payload)
+            attachToasts(snap, payload, action = true)
             val obsId = if (state != null) frames.observe(snap) else null
-            if (obsId != null) {
-                payload["observation_id"] = JsonPrimitive(obsId)
+            if (obsId != null) payload["observation_id"] = JsonPrimitive(obsId)
+            if (dsl) {
+                payload["tree_complete"] = JsonPrimitive(!snap.incomplete)
+                attachDsl(snap, payload, response)
+                frames.attachFocus(snap, payload)
+                finishDsl(response, state, payload)
+            } else if (obsId != null && texts != null) {
                 frames.attachFocus(snap, payload)
                 history?.record(frames.key(state), obsId, texts)
-            } else {
-                history?.clear()
-            }
+            } else history?.clear()
+        }
+        if (response.string("receipt")=="auto" && !dsl && error==null && settled && !loading &&
+            snap!=null && !snap.incomplete && payload["expect_matched"]==JsonPrimitive(true) &&
+            !snap.protectedContent && state!=null && frames?.valid(state)==true &&
+            expect!=null && expect.accepts(snap)) {
+            payload.keys.removeAll(setOf("texts","observation_id","truncated","focused_ref"))
+            payload["receipt"]=JsonPrimitive("verified")
+            frames?.clear()
+            history?.clear()
         }
         val body = JsonObject(payload)
         return if (error == null) LinkResult.ok(body) else LinkResult.error(error, body)
@@ -171,19 +257,23 @@ internal class ActionResults(
                 return ExpectOutcome(false, lastSnap, readAt)
             }
             val pkgOk = expect.pkg == null || phone.activePackage() == expect.pkg ||
-                (expect.text == null && expect.gone == null && phone.foregroundMatches(expect.pkg))
+                (expect.control == null && expect.text == null && expect.gone == null && phone.foregroundMatches(expect.pkg))
             if (pkgOk) {
                 readAt = clock.nowMs()
-                if (expect.text == null && expect.gone == null) {
+                if (expect.control == null && expect.text == null && expect.gone == null) {
                     val s = readable()
                     return ExpectOutcome(true, s, readAt)
                 }
                 val s = readable()
                 lastSnap = s
                 if (s != null && !s.incomplete) {
-                    val textOk = expect.text == null || ScreenText.exactMatches(s.items, listOf(expect.text)).isNotEmpty()
-                    val goneOk = expect.gone == null || ScreenText.exactMatches(s.items, listOf(expect.gone)).isEmpty()
-                    if (textOk && goneOk) return ExpectOutcome(true, s, readAt)
+                    val prepared = if (expect.control == null) compiled?.check(expect,s.items) else null
+                    if (prepared == true) return ExpectOutcome(true,s,readAt)
+                    if (prepared == null) {
+                        val textOk = expect.text == null || ScreenText.exactMatches(s.items, listOf(expect.text)).isNotEmpty()
+                        val goneOk = expect.gone == null || ScreenText.exactMatches(s.items, listOf(expect.gone)).isEmpty()
+                        if (textOk && goneOk && expect.control?.matches(s) != false) return ExpectOutcome(true, s, readAt)
+                    }
                 }
             }
             val left = until - clock.nowMs()

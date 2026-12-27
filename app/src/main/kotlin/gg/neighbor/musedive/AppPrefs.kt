@@ -35,9 +35,39 @@ class AppPrefs(context: Context) {
     private val speedChoice = MutableStateFlow(ActionSpeed.entries.firstOrNull {
         it.name == prefs.getString("action_speed", null)
     } ?: ActionSpeed.BALANCED)
+    private val acceleration = MutableStateFlow(gg.neighbor.musedive.core.command.PrepMode.entries
+        .firstOrNull { it.name == prefs.getString("daily_prep", null) } ?: gg.neighbor.musedive.core.command.PrepMode.AUTO)
+    val dailyPrep = acceleration.asStateFlow()
+    fun setDailyPrep(mode: gg.neighbor.musedive.core.command.PrepMode) {
+        prefs.edit().putString("daily_prep", mode.name).apply()
+        acceleration.value = mode
+    }
+    private val paths = context.getSharedPreferences("settings_paths",Context.MODE_PRIVATE)
+    private val memory = MutableStateFlow(prefs.getBoolean("remember_navigation",false))
+    val rememberNavigation = memory.asStateFlow()
+    fun setRememberNavigation(on:Boolean) {
+        prefs.edit().putBoolean("remember_navigation",on).apply()
+        memory.value=on
+        if (!on) paths.edit().clear().apply()
+    }
+    private val defer = MutableStateFlow(prefs.getBoolean("defer_updates", false))
+    val deferUpdates = defer.asStateFlow()
+    fun setDeferUpdates(on:Boolean) {
+        prefs.edit().putBoolean("defer_updates",on).apply()
+        defer.value = on
+    }
     val actionSpeed = speedChoice.asStateFlow()
     private val animations = MutableStateFlow(prefs.getBoolean("task_no_animation", false))
     private val keyboard = MutableStateFlow(prefs.getBoolean("task_no_keyboard", false))
+    val scaleOptions = listOf("0","0.1","0.25","0.5")
+    private val scale = MutableStateFlow(prefs.getString("task_scale",null)?.takeIf { it in scaleOptions }
+        ?: if (animations.value) "0" else "0.25")
+    val taskScale = scale.asStateFlow()
+    fun setTaskScale(value: String) {
+        require(value in scaleOptions)
+        prefs.edit().putString("task_scale",value).apply()
+        scale.value = value
+    }
     val taskNoAnimation = animations.asStateFlow()
     val taskNoKeyboard = keyboard.asStateFlow()
 

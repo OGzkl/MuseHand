@@ -110,6 +110,85 @@ class Cn11Test {
         assertFalse(PhoneDispatcher(switched, clock).handle("phone.wait", q).ok())
     }
 
+    @Test fun boundedListWithPartialCardsAndRelocation() = runTest {
+        fun cell(label:String,row:Int,col:Int=0)=item(label,50*row).copy(row=row,column=col)
+        phone.items=mutableListOf(cell("First",1),cell("Second",1,1),cell("Long title",2))
+        val adapter=object:PhoneActions by phone {
+            override suspend fun moveList(pkg:String,window:Int,path:String,touch:Long,down:Boolean,amount:Float):Boolean {
+                assertTrue(amount in .4f.. .9f)
+                phone.items=mutableListOf(cell("Long title",2),cell("Price",2),cell("Last",3))
+                return true
+            }
+        }
+        val d=PhoneDispatcher(adapter,clock)
+        val result=d.handle("phone.read_list",buildJsonObject {
+            put("package",phone.pkg)
+            put("stop_text","Last")
+        }).payload()
+        assertEquals(JsonPrimitive(1),result["merged"])
+        val cards=result.getValue("cards").jsonArray
+        assertEquals(4,cards.size)
+        val found=d.handle("phone.read_list",buildJsonObject {
+            put("package",phone.pkg)
+            put("item_key",cards.last().jsonObject.getValue("item_key"))
+        }).payload()
+        assertEquals(JsonPrimitive("target_found"),found["stopped_by"])
+        assertTrue(phone.taps.isEmpty())
+    }
+
+    @Test fun navigationNeedsVerifiedEdgesAndMatchingVersion() {
+        var version=12L
+        val adapter=object:PhoneActions by phone {
+            override fun packageVersion(pkg:String)=version
+        }
+        val graph=LocalNavigation(adapter)
+        val pkg=checkNotNull(phone.pkg)
+        val id="$pkg:id/next"
+        val s=ScreenSnapshot(400.0,800.0,listOf(item("Next",40).copy(resourceId=id,clickable=true)),pkg)
+        val a=VisualFrame.State(pkg,1,0,400.0,800.0,1,1,false,setOf(pkg),1L,0L)
+        val b=a.copy(structural=2)
+        val c=a.copy(structural=3)
+        val p=Params(buildJsonObject { put("resource_id",id); put("navigation",true); put("destination","3") })
+        fun suggest()=mutableMapOf<String,JsonElement>().also { graph.suggest(p,a,s,it) }
+        graph.learn(p,a,b,s,true,mutableMapOf())
+        graph.learn(p,b,c,s,true,mutableMapOf())
+        assertEquals(JsonPrimitive(2),suggest()["remaining_steps"])
+        graph.learn(p,a,b,s,false,mutableMapOf())
+        assertNull(suggest()["next_resource_id"])
+        graph.learn(p,a,b,s,true,mutableMapOf())
+        version++
+        assertNull(suggest()["next_resource_id"])
+    }
+
+    @Test fun duplicateReplaceSkipsOnlyMatchingField() = runTest {
+        phone.field=TextField("same",4,4,ref="field")
+        val result=dispatcher.handle("phone.type",buildJsonObject {
+            put("text","same"); put("clear",true); put("skip_duplicate",true)
+        })
+        assertEquals(JsonPrimitive(true),result.payload()["already_satisfied"])
+        assertEquals("same",phone.field?.text)
+    }
+
+    @Test fun roiInvalidatesOnScopeAndExpiry() {
+        val h=RegionHistory()
+        fun page(s:String)=ScreenSnapshot(400.0,800.0,listOf(item(s,100)),phone.pkg)
+        assertNull(h.update("a",page("one"),0))
+        assertNotNull(h.update("a",page("two"),100))
+        assertNull(h.update("b",page("one"),200))
+        assertNull(h.update("b",page("two"),5500))
+        assertNull(h.update("b",page("one").copy(protectedContent=true),5600))
+    }
+
+    @Test fun popupRequiresSystemNegativeButtonAndRecognizedTitle() {
+        val button=item("Not now",50).copy(clickable=true,dialogPart="android:id/button2")
+        val title=item("Update available",10).copy(dialogPart="android:id/alertTitle")
+        val p=Params(buildJsonObject { put("dismiss_popup",true) })
+        val s=ScreenSnapshot(400.0,800.0,listOf(title,button),phone.pkg)
+        assertNotNull(ControlGoal.resolve(p,s,button))
+        assertNull(ControlGoal.resolve(p,s.copy(items=listOf(button)),button))
+        assertNull(ControlGoal.resolve(p,s,button.copy(dialogPart=null)))
+    }
+
     @Test fun overlapHandlesStickyHeaderAndAmbiguity() {
         assertEquals(3, PageQueries.overlap(listOf("A","B","C"), listOf("header","B","C","D")))
         assertNull(PageQueries.overlap(listOf("A","A"), listOf("A","A","B")))

@@ -4,6 +4,7 @@
 package gg.neighbor.musedive.a11y
 
 import android.accessibilityservice.AccessibilityService
+import gg.neighbor.musedive.museDive
 import android.graphics.Bitmap
 import android.graphics.HardwareRenderer
 import android.graphics.Paint
@@ -34,6 +35,36 @@ class Screenshotter(private val service: AccessibilityService) {
     private val vision by lazy { NativeVision(service) }
     private val executor = Dispatchers.Default.asExecutor()
     @Volatile private var lastShotUptimeMs = 0L
+    private val gpuLock = Any()
+    private var gpuPool: GpuDownscaler? = null
+
+    private class GpuDownscaler(val w: Int, val h: Int) {
+        val reader: ImageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        val renderer: HardwareRenderer = HardwareRenderer().apply { setSurface(reader.surface) }
+        val node: RenderNode = RenderNode("MuseHandDownscale").apply { setPosition(0, 0, w, h) }
+        val paint: Paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val dstRect: Rect = Rect(0, 0, w, h)
+        var packed: ByteBuffer? = null
+        var rowBytes: ByteArray? = null
+
+        init {
+            renderer.setContentRoot(node)
+        }
+
+        fun close() {
+            runCatching { renderer.destroy() }
+            runCatching { reader.close() }
+            packed = null
+            rowBytes = null
+        }
+    }
+
+    fun release() {
+        synchronized(gpuLock) {
+            gpuPool?.close()
+            gpuPool = null
+        }
+    }
 
     suspend fun jpeg(request: ShotRequest): Screenshot = kotlinx.coroutines.coroutineScope {
         if (request.vision?.ocr == true && request.valid() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
@@ -51,6 +82,8 @@ class Screenshotter(private val service: AccessibilityService) {
             delay(waitMs)
             if (!request.valid()) return Screenshot.Unavailable("screen_changed")
         }
+        if (service is PilotAccessibilityService && service.museDive.preparationMode()==gg.neighbor.musedive.core.command.PrepMode.AUTO &&
+            request.vision==null && request.crop==null && vision.constrained()) request.reduceResolution=true
         val gpuDownscale = request.vision == null && request.crop == null
         var shot = take(gpuDownscale)
         // Fallback retry if another call or OS jitter still triggered rate limiting.
@@ -103,12 +136,17 @@ class Screenshotter(private val service: AccessibilityService) {
 
     @RequiresApi(Build.VERSION_CODES.R)
     private suspend fun take(gpuDownscale: Boolean): Shot = suspendCancellableCoroutine { cont ->
-        service.takeScreenshot(Display.DEFAULT_DISPLAY, executor, object : AccessibilityService.TakeScreenshotCallback {
+        val window=fullScreenWindow()
+        val callback = object : AccessibilityService.TakeScreenshotCallback {
             override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                 lastShotUptimeMs = SystemClock.uptimeMillis()
                 val buffer = result.hardwareBuffer
                 val software = try {
                     if (!cont.isActive) return
+                    if (window!=null && (window!=fullScreenWindow() || buffer.width!=window.width || buffer.height!=window.height)) {
+                        cont.resume(Shot.Failed(-2)) { _,_,_-> }
+                        return
+                    }
                     val hardware = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                     try {
                         if (hardware == null) null
@@ -129,7 +167,32 @@ class Screenshotter(private val service: AccessibilityService) {
             override fun onFailure(errorCode: Int) {
                 if (cont.isActive) cont.resume(Shot.Failed(errorCode))
             }
-        })
+        }
+        if (Build.VERSION.SDK_INT>=34 && window!=null) service.takeScreenshotOfWindow(window.id,executor,callback)
+        else service.takeScreenshot(Display.DEFAULT_DISPLAY,executor,callback)
+    }
+
+    // Only identity transforms are safe with the existing full-display coordinate contract.
+    private data class Window(val id:Int,val width:Int,val height:Int,val rotation:Int)
+    internal fun canCaptureWindowDirectly(): Boolean = fullScreenWindow() != null
+
+    private fun fullScreenWindow():Window? {
+        if (Build.VERSION.SDK_INT<34 || service !is PilotAccessibilityService ||
+            service.museDive.preparationMode() !in setOf(gg.neighbor.musedive.core.command.PrepMode.AUTO,gg.neighbor.musedive.core.command.PrepMode.L2)) return null
+        return runCatching {
+            val windows=service.windows
+            val target=windows.singleOrNull { it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                ?: return null
+            if (!target.isActive || target.displayId!=Display.DEFAULT_DISPLAY ||
+                windows.any { it.type==android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                    (it.id!=target.id && it.type!=android.view.accessibility.AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                        it.layer>target.layer && (it.isFocused || it.isActive)) }) return null
+            val rect=Rect().also(target::getBoundsInScreen)
+            val display=DisplayInfo(service)
+            val px=display.sizePx()
+            if (rect!=Rect(0,0,px.x,px.y)) return null
+            Window(target.id,px.x,px.y,display.rotation())
+        }.getOrNull()
     }
 
     /**
@@ -143,20 +206,17 @@ class Screenshotter(private val service: AccessibilityService) {
         val srcH = buffer.height
         val (dstW, dstH) = FrameEncoder.targetSize(srcW, srcH, ShotRequest.CAPTURE_SIDE)
         if (dstW >= srcW && dstH >= srcH) return null
-        return runCatching {
-            val reader = ImageReader.newInstance(dstW, dstH, PixelFormat.RGBA_8888, 2)
-            val renderer = HardwareRenderer()
-            val node = RenderNode("MuseHandDownscale")
-            try {
-                node.setPosition(0, 0, dstW, dstH)
-                val canvas = node.beginRecording(dstW, dstH)
-                val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(hardware, null, Rect(0, 0, dstW, dstH), paint)
-                node.endRecording()
-                renderer.setSurface(reader.surface)
-                renderer.setContentRoot(node)
-                renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
-                val image = reader.acquireLatestImage() ?: return@runCatching null
+        return synchronized(gpuLock) {
+            runCatching {
+                val pool = gpuPool?.takeIf { it.w == dstW && it.h == dstH } ?: run {
+                    gpuPool?.close()
+                    GpuDownscaler(dstW, dstH).also { gpuPool = it }
+                }
+                val canvas = pool.node.beginRecording(dstW, dstH)
+                canvas.drawBitmap(hardware, null, pool.dstRect, pool.paint)
+                pool.node.endRecording()
+                pool.renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                val image = pool.reader.acquireLatestImage() ?: return@runCatching null
                 try {
                     val plane = image.planes[0]
                     val pixelStride = plane.pixelStride
@@ -168,8 +228,9 @@ class Screenshotter(private val service: AccessibilityService) {
                     if (rowPadding == 0) {
                         out.copyPixelsFromBuffer(srcBuf)
                     } else {
-                        val packed = ByteBuffer.allocateDirect(dstW * dstH * 4)
-                        val rowBytes = ByteArray(dstW * 4)
+                        val packed = pool.packed ?: ByteBuffer.allocateDirect(dstW * dstH * 4).also { pool.packed = it }
+                        val rowBytes = pool.rowBytes ?: ByteArray(dstW * 4).also { pool.rowBytes = it }
+                        packed.clear()
                         for (y in 0 until dstH) {
                             srcBuf.position(y * rowStride)
                             srcBuf.get(rowBytes, 0, dstW * 4)
@@ -182,16 +243,17 @@ class Screenshotter(private val service: AccessibilityService) {
                 } finally {
                     image.close()
                 }
-            } finally {
-                renderer.destroy()
-                reader.close()
-            }
-        }.getOrNull()
+            }.onFailure {
+                gpuPool?.close()
+                gpuPool = null
+            }.getOrNull()
+        }
     }
 
     private fun reason(code: Int): String = when (code) {
         AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "rate_limited"
         SECURE_WINDOW -> "secure_window"
+        -2 -> "screen_changed"
         else -> "failed"
     }
 

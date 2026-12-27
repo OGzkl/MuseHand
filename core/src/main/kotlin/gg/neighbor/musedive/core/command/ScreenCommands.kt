@@ -9,6 +9,7 @@ import java.util.Base64
 import kotlin.math.roundToInt
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -50,7 +51,8 @@ internal class ScreenCommands(
         val detailed = p.flag("detailed") == true
         val dsl = p.string("format") == "dsl"
         if (p.has("format") && !dsl && p.string("format") != "json") return fail("invalid format")
-        if (dsl && (detailed || p.has("since_observation_id"))) return fail("use json for detailed or delta")
+        if (dsl && detailed) return fail("use json for detailed")
+        if (!dsl) results.clearDsl()
         val compact = dsl || p.flag("compact") == true
         val layout = p.string("layout")
         if (p.has("layout") && layout !in setOf("cards", "chat")) return fail("invalid layout")
@@ -64,7 +66,7 @@ internal class ScreenCommands(
         fun attachTree() {
             if ("texts" in payload || "screen_dsl" in payload) return
             if (dsl) {
-                frames.bind(ScreenDsl.attach(snap, payload, p.string("prefer")?.take(100)))
+                results.attachDsl(snap, payload, p)
                 return
             }
             val texts = serializeTree()
@@ -77,23 +79,35 @@ internal class ScreenCommands(
             payload["compact"] = JsonPrimitive(true)
             snap.packageName?.let { payload["package"] = JsonPrimitive(it) }
         }
+        if (snap.isLoading()) payload["page_state"] = JsonPrimitive("loading")
         if (snap.keyboardVisible) payload["keyboard_visible"] = JsonPrimitive(true)
         if (snap.protectedContent) payload["protected_content"] = JsonPrimitive(true)
         val speed = phone.speed
         frames.observe(snap)?.let { payload["observation_id"] = JsonPrimitive(it) }
-        val autoVisual = initial != null && speed == ActionSpeed.BALANCED && layout == null &&
+        val routed = p.flag("auto_route")==true && initial!=null && layout==null &&
+            listOf("include_image","upload","vision","ocr","compare_frame_id","ocr_region").none(p::has)
+        val route = if (!routed) null else when {
+            snap.items.isEmpty() -> "image"
+            snap.visualFallbackSuggested -> "ocr"
+            snap.items.any { it.clickable && it.text.isBlank() && it.description.isNullOrBlank() &&
+                !it.password && !it.editable } -> "icons"
+            else -> "tree"
+        }
+        if (route!=null) payload["route"]=JsonPrimitive(route)
+        phone.diagnostics?.mark("observation_source",route ?: if (dsl) "dsl" else "standard")
+        val autoVisual = !routed && initial != null && speed == ActionSpeed.BALANCED && layout == null &&
             !compact && !detailed && listOf("ocr", "vision", "compare_frame_id", "include_image", "upload",
                 "since_observation_id", "ocr_region").none(p::has)
-        val autoOcr = autoVisual && (snap.visualFallbackSuggested || snap.items.isEmpty())
-        val autoIcons = autoVisual && snap.items.any { it.clickable && it.text.isBlank() &&
+        val autoOcr = route=="ocr" || autoVisual && (snap.visualFallbackSuggested || snap.items.isEmpty())
+        val autoIcons = route=="icons" || autoVisual && snap.items.any { it.clickable && it.text.isBlank() &&
             it.description.isNullOrBlank() && !it.password && !it.editable }
         val ocr = p.flag("ocr") == true || autoOcr
         if (p.has("ocr_region") && (!ocr || p.string("ocr_region") == null)) return fail("invalid OCR region")
         val inspect = p.flag("vision") == true || p.has("compare_frame_id") || autoIcons
         val adaptive = layout != null || p.flag("ocr") == true || p.flag("vision") == true || p.has("compare_frame_id") || p.has("since_observation_id") || detailed || compact
-        val toVm = p.flag("upload") ?: (!adaptive && speed == ActionSpeed.STABLE)
+        val toVm = !routed && (p.flag("upload") ?: (!adaptive && speed == ActionSpeed.STABLE))
         val needsVisual = snap.items.isEmpty() || snap.visualFallbackSuggested
-        val inline = p.flag("include_image") ?: (!adaptive && (speed == ActionSpeed.STABLE ||
+        val inline = if (routed) route=="image" else p.flag("include_image") ?: (!adaptive && (speed == ActionSpeed.STABLE ||
             (speed == ActionSpeed.BALANCED && needsVisual && !toVm)))
         val vision = if (inspect || ocr) VisionRequest(ocr, if (autoOcr) snap.visualRegion else p.string("ocr_region"), inspect, inline || toVm,
             snap.items.filter { it.app == snap.packageName && it.windowId == initial?.window && it.enabled &&
@@ -104,7 +118,9 @@ internal class ScreenCommands(
             val overhead = if (inline) JsonObject(payload).toString().toByteArray().size + 2048 else 0
             val budget = if (inline) minOf(INLINE_JPEG_BUDGET, ((256 * 1024 - overhead) / 4 * 3).coerceAtLeast(0))
                 else Int.MAX_VALUE
-            when (val shot = shot(snap, SCREEN_QUALITY, budget, payload, vision)) {
+            val crop = if (p.flag("auto_roi")==true && vision==null && initial!=null && frames.valid(initial))
+                results.regions.update(key,snap,clock.nowMs()) else null
+            when (val shot = shot(snap, SCREEN_QUALITY, budget, payload, vision,crop)) {
                 is Screenshot.Frame -> {
                     if (ocr) {
                         val lines = vision?.lines?.let { vision.scaled(it, shot) }
@@ -153,8 +169,16 @@ internal class ScreenCommands(
         attachTree()
         frames.attachFocus(snap, payload)
         results.attachToasts(snap, payload)
-        if (!dsl && initial != null && frames.valid(initial)) history.update(p, key, payload, vision?.grid)
+        if (dsl) results.finishDsl(p, initial, payload)
+        else if (initial != null && frames.valid(initial)) history.update(p, key, payload, vision?.grid)
         else history.clear()
+        if (route!=null) payload["route_available"]=JsonPrimitive(when (route) {
+            "image" -> "data_base64" in payload
+            "ocr" -> (payload["ocr_pixels"] as? JsonArray)?.isNotEmpty()==true
+            "icons" -> (payload["icon_candidates"] as? JsonArray)?.isNotEmpty()==true
+            else -> !snap.incomplete && snap.items.isNotEmpty()
+        })
+        if (initial!=null && frames.valid(initial)) results.navigation.suggest(p,initial,snap,payload)
         return LinkResult.ok(JsonObject(payload))
     }
 
@@ -203,6 +227,17 @@ internal class ScreenCommands(
                     put("read_p50_ms", JsonPrimitive(m.readP50Ms))
                     put("settle_p50_ms", JsonPrimitive(m.settleP50Ms))
                 }
+                trace?.entries?.value?.let { entries ->
+                    for (format in listOf("dsl_delta", "screen_dsl", "text_delta", "texts")) {
+                        val group = entries.filter { it.observationFormat == format }
+                        put(format + "_count", JsonPrimitive(group.size))
+                        put(format + "_bytes", JsonPrimitive(group.sumOf { it.observationBytes }))
+                    }
+                    put("loop_warnings", JsonPrimitive(entries.count { it.loopWarning }))
+                    put("verified_goals", JsonPrimitive(entries.count { it.goalVerified }))
+                    put("no_effect", JsonPrimitive(entries.count { it.effect == "no_observed_change" }))
+                    put("screen_reads", JsonPrimitive(entries.sumOf { it.screenReads }))
+                }
                 for ((k, v) in phone.eventMetrics()) put("events_$k", JsonPrimitive(v))
             }),
         )))
@@ -214,6 +249,7 @@ internal class ScreenCommands(
         val at = clock.nowMs()
         val request = ShotRequest(quality, budget, vision, crop) { frames.valid(initial) }
         val shot = phone.screenshot(request)
+        phone.diagnostics?.mark("reduced_resolution",request.reduceResolution)
         if (shot is Screenshot.Frame && crop != null && request.cropDp == null)
             return Screenshot.Unavailable("region_not_supported")
         if (!frames.valid(initial)) return Screenshot.Unavailable("screen_changed")

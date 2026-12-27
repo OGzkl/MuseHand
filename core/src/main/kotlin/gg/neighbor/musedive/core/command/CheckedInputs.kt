@@ -23,6 +23,10 @@ internal open class CheckedInputs(private val delegate: PhoneActions, private va
         check()
         return delegate.global(action)
     }
+    override suspend fun moveList(pkg: String, window: Int, path: String, touch: Long, down: Boolean, amount: Float): Boolean {
+        check()
+        return delegate.moveList(pkg,window,path,touch,down,amount)
+    }
     override suspend fun scrollList(window: Int, path: String, touch: Long): Boolean {
         check()
         return delegate.scrollList(window, path, touch)

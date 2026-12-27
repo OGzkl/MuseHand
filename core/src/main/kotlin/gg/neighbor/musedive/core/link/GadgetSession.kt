@@ -16,9 +16,7 @@ import gg.neighbor.musedive.core.muse.MuseServiceFrame
 import gg.neighbor.musedive.core.muse.MuseServiceFrame.Payload
 import gg.neighbor.musedive.core.muse.MuseServiceType
 import gg.neighbor.musedive.core.muse.X25519KeySource
-import gg.neighbor.musedive.core.muse.boolean
-import gg.neighbor.musedive.core.muse.obj
-import gg.neighbor.musedive.core.muse.string
+import gg.neighbor.musedive.core.muse.*
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +24,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +48,7 @@ class GadgetSession(
     private val keys: X25519KeySource = X25519KeySource.Random,
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val handshakeTimeoutMs: Long = HANDSHAKE_TIMEOUT_MS,
+    private val audit: InvocationAudit? = null,
 ) {
     sealed class Outcome {
         data class Closed(val reason: String) : Outcome()
@@ -265,11 +265,14 @@ class GadgetSession(
     }
 
     private val invocationScope = java.util.UUID.randomUUID().toString()
+    internal val activeInvocations = java.util.concurrent.atomic.AtomicInteger(); internal val invocationIdle = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private fun handleInvoke(message: JsonObject, invokes: CoroutineScope) {
         val invokeId = message.string("id")?.takeIf { it.isNotEmpty() } ?: return
         val command = message.string("command")
+        val params = message.obj("params") ?: JsonObject(emptyMap())
+        val receipt = runCatching { audit?.invoke(command.orEmpty(), params) }.getOrNull()
         if (command == null) {
-            invokes.launch { sendResult(invokeId, LinkResult.error("command must be a string")) }
+            invokes.launch { sendResult(invokeId, LinkResult.error("command must be a string"), receipt) }
             return
         }
         if (command == "device.guide") {
@@ -277,38 +280,42 @@ class GadgetSession(
                 sendResult(invokeId, LinkResult.ok(buildJsonObject {
                     put("format", JsonPrimitive("markdown"))
                     put("guide", JsonPrimitive(guide))
-                }))
+                }), receipt)
             }
             return
         }
-        val params = message.obj("params") ?: JsonObject(emptyMap())
         // Runs up to its first suspension right here, so the handler takes its place in the command queue in
         // the order Muse sent the invokes, before the next frame is read.
         invokes.launch(start = CoroutineStart.UNDISPATCHED) {
+            activeInvocations.incrementAndGet(); try {
             val result = try {
                 val request = if (command in GadgetTools.mutations && "operation_id" !in params) {
                     // Only deduplicate exact retransmissions inside this connection. IDs may restart on reconnect.
                     val key = java.util.UUID.nameUUIDFromBytes((invocationScope + invokeId).toByteArray())
                     JsonObject(params + ("operation_id" to JsonPrimitive("link-$key")))
                 } else params
-                onInvoke(command, request)
+                withInvocation(receipt) { onInvoke(command, request) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 LinkResult.error(e.message ?: "command failed")
             }
-            sendResult(invokeId, result)
+            sendResult(invokeId, result, receipt)
+            } finally { if (activeInvocations.decrementAndGet() == 0) invocationIdle.tryEmit(Unit) }
         }
     }
-
-    private suspend fun sendResult(invokeId: String, result: JsonObject) {
+    private suspend fun sendResult(invokeId: String, result: JsonObject, receipt: ((JsonObject, Boolean) -> Unit)?) {
         val message = LinkResult.fitted(invokeId, result)
+        var sent = false
         try {
             sendControl(message)
+            sent = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // The socket is gone; the read loop ends the session.
+        } finally {
+            runCatching { receipt?.invoke(message, sent) }
         }
     }
 

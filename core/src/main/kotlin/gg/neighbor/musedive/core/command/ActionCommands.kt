@@ -20,6 +20,7 @@ internal class ActionCommands(
     private val results: ActionResults,
     private val owner: () -> OwnerPolicy,
     private val frames: VisualFrame,
+    private val prepared: ((ScreenSnapshot, List<ScreenItem>, String) -> List<ScreenItem>?)? = null,
 ) {
     /** With [focus], only taps and waits for quiet: `phone.type` reads the field next. */
     suspend fun tap(p: Params, focus: Boolean = false, onTarget: (ScreenItem) -> Unit = {}): JsonObject {
@@ -78,7 +79,7 @@ internal class ActionCommands(
             Point(hit.centerX, hit.centerY)
         } else if (filtered || p.label() != null) {
             val candidates = snap.items.filter { !it.password && TargetFilter.matches(it, p, snap.height) }
-            val found = p.label()?.let { ScreenText.exactMatches(candidates, listOf(it)) } ?: candidates
+            val found = p.label()?.let { prepared?.invoke(snap,candidates,it) ?: ScreenText.exactMatches(candidates, listOf(it)) } ?: candidates
             if (found.isEmpty()) return fail("label not found on screen")
             if (found.size > 1 && !p.has("index")) return TargetFilter.ambiguous(found, snap, frames)
             val index = if (p.has("index")) p.int("index")?.takeIf { it.toDouble() == p.number("index") }
@@ -98,6 +99,16 @@ internal class ActionCommands(
         val goal = raw
         if (target != null && !TargetResolver.isTargetValid(target, snap, phone.activePackage(), window, allowPassword = true))
             return fail("inactive target")
+        val control = if (p.has("desired_checked") || p.has("dismiss_popup")) {
+            if (!bound || focus || target?.windowId != window || event != phone.lastEventMs())
+                return fail("fresh control observation required")
+            ControlGoal.resolve(p,snap,target) ?: return fail("unsupported or ambiguous control")
+        } else null
+        val assertion = if (control == null) Expectation.from(p)
+            else (Expectation.from(p) ?: Expectation()).copy(control=control)
+        if (control?.desired != null && control.matches(snap))
+            return results.finish(clock.nowMs(),results.signatureOf(snap),
+                mapOf("already_satisfied" to JsonPrimitive(true)),expect=assertion)
         val longMs = p.int("long_press_ms")
         val kind = when {
             longMs != null && longMs >= 100 -> TapKind.Long(longMs.coerceAtMost(2000))
@@ -113,7 +124,7 @@ internal class ActionCommands(
         val beforeFocus = if (focus) phone.focusedField() else null
         val beforeInputEpoch = if (focus) phone.inputEpoch() else 0L
         if (focus && referenced != null) onTarget(referenced)
-        val via = phone.tap(goal.x, goal.y, kind, target) ?: return fail("tap failed: the touch could not be delivered")
+        val via = phone.tap(goal.x, goal.y, kind, if (control==null) target else control.item.copy(guardedClick=true)) ?: return fail("tap failed: the touch could not be delivered")
         val fields = mapOf(
             "tapped_x" to JsonPrimitive(goal.x.roundToInt()),
             "tapped_y" to JsonPrimitive(goal.y.roundToInt()),
@@ -126,10 +137,10 @@ internal class ActionCommands(
             val limit = if (beforeFocus == null) FOCUS_TAP_WAIT_MS else minOf(phone.speed.quietMs, FOCUS_SWITCH_WAIT_MS)
             TargetResolver.awaitFocusArrival(phone, clock, beforeFocus, beforeInputEpoch, limit)
             // The IME can change the input epoch after the first focus event. Bind the field only once quiet.
-            if (referenced != null && !referenced.focused) Settle.waitForQuiet(phone, clock, start)
+            if (referenced != null && !referenced.focused && !phone.keyboardSuppressed) Settle.waitForQuiet(phone, clock, start)
             return LinkResult.ok(JsonObject(fields))
         }
-        return results.finish(start, before, fields, fixedMs, expect = Expectation.from(p))
+        return results.finish(start, before, fields, fixedMs, expect = assertion)
     }
 
     suspend fun key(p: Params): JsonObject {
@@ -160,13 +171,17 @@ internal class ActionCommands(
             }
             SwipeGeometry.clamp(Point(fx, fy), size.x, size.y) to SwipeGeometry.clamp(Point(tx, ty), size.x, size.y)
         }
-        val before = results.signature()
+        val before = results.readable()?.let { results.signatureOf(it).copy(anchors=Movement.anchors(it)) }
         val start = clock.nowMs()
         val (from, to) = stroke
-        if (!phone.swipe(from.x, from.y, to.x, to.y, SwipeGeometry.durationMs(p.int("speed")), p.flag("fling") == true)) {
+        val duration=if (!p.has("duration_ms")) SwipeGeometry.durationMs(p.int("speed")) else
+            p.int("duration_ms")?.takeIf { it in 90..1500 && it.toDouble()==p.number("duration_ms") }?.toLong()
+                ?: return fail("invalid duration_ms")
+        phone.diagnostics?.mark("gesture_ms",duration)
+        if (!phone.swipe(from.x, from.y, to.x, to.y, duration, p.flag("fling") == true)) {
             return fail("swipe failed: the gesture could not be delivered")
         }
-        return results.finish(start, before, expect = Expectation.from(p))
+        return results.finish(start, before, expect = Expectation.from(p), scrollDirection = p.string("direction") ?: if (kotlin.math.abs(from.y-to.y)>kotlin.math.abs(from.x-to.x)) { if (from.y>to.y) "down" else "up" } else "horizontal")
     }
 
     suspend fun back(p: Params = Params(JsonObject(emptyMap()))): JsonObject {
@@ -230,12 +245,20 @@ internal class ActionCommands(
         if (p.has("page") && rawPage == null) return fail("invalid system page")
         val explicitPage = if (rawPage != null) SystemPage.parse(rawPage) ?: return fail("unknown system page: $rawPage") else null
         val name = p.string("name")?.trim()?.ifEmpty { null }
-        val systemPage = explicitPage ?: SystemPage.fromOpenName(name)
+        val systemPage = explicitPage ?: PageIntentResolver.resolve(name)
+        val leaf=if (explicitPage==null && PageIntentResolver.parentOf(name)!=null) name else null
+        val d=phone.diagnostics
+        d?.mark("open_route",when { explicitPage!=null -> "page"; leaf!=null -> "parent"; systemPage!=null -> "alias"; else -> "launcher" })
         if (systemPage != null) {
             if (systemPage.pkg in owner().blockedPackages) return fail(BLOCKED)
             val before = results.signature()
             val start = clock.nowMs()
-            if (phone.openPage(systemPage) && waitUntil(OPEN_WAIT_MS) { phone.foregroundMatches(systemPage.pkg) }) {
+            if (phone.openPage(systemPage) && waitUntil(OPEN_WAIT_MS) {
+                    val active=phone.activePackage()
+                    active !in owner().blockedPackages && !owner().blocksAny(phone.visiblePackages()) &&
+                        phone.trustedDestination(systemPage,active)
+                }) {
+                d?.mark("foreground_ms",clock.nowMs()-start)
                 val fields = mapOf<String, JsonElement>(
                     "opened" to JsonPrimitive(systemPage.wire),
                     "package" to JsonPrimitive(systemPage.pkg),
@@ -244,12 +267,17 @@ internal class ActionCommands(
                     "outcome" to JsonPrimitive("verified"),
                     "reason" to JsonPrimitive("ok"),
                 )
-                return results.finish(start, before, fields, verified = true, expect = Expectation.from(p))
+                return results.finish(start, before, if (leaf==null) fields else fields + ("target_label" to JsonPrimitive(leaf)), verified = true, expect = Expectation.from(p))
             }
-            if (explicitPage != null || name == null) return fail("could not open ${systemPage.wire}: appNotOpened")
+            d?.mark("open_stage","unresolved_or_timeout")
+            return fail("could not open ${systemPage.wire}: appNotOpened")
         }
         if (name == null) return fail("phone.open requires app name")
-        val app = when (val match = AppMatcher.match(phone.launcherApps(), name)) {
+        val homeRow=PageIntentResolver.homepageRow(name)
+        val lookup=clock.nowMs()
+        val apps=phone.launcherApps()
+        d?.mark("launcher_lookup_ms",clock.nowMs()-lookup)
+        val app = when (val match = AppMatcher.match(apps, if(homeRow) "com.android.settings" else name)) {
             is AppMatcher.Result.Found -> match.app
             is AppMatcher.Result.NotFound -> return fail(notFound(name, match.closest))
         }
@@ -265,7 +293,11 @@ internal class ActionCommands(
             "outcome" to JsonPrimitive("verified"),
             "reason" to JsonPrimitive("ok"),
         )
-        return results.finish(start, before, fields, verified = true, expect = Expectation.from(p))
+        if (!homeRow && Expectation.from(p)==null) PopupPolicy.afterLaunch(phone,clock,app.packageName) { owner().deferUpdates && !owner().paused }
+        if (phone.activePackage()!=app.packageName) return fail("foreground changed after launch")
+        val output=if (!homeRow) fields else fields + mapOf("outcome" to JsonPrimitive("foreground_only"),
+            "target_label" to JsonPrimitive(name), "next" to JsonPrimitive("find_settings_row"))
+        return results.finish(start, before, output, verified = true, expect = Expectation.from(p))
     }
 
     private suspend fun waitUntil(ms: Long, test: suspend () -> Boolean): Boolean {

@@ -82,6 +82,13 @@ internal class MuseCompanion(
         hide()
     }
 
+    fun setCaptureHidden(hidden: Boolean): Boolean {
+        if (parent == null) return false
+        val wasVisible = alpha > 0f
+        alpha = if (hidden) 0f else 1f
+        return wasVisible
+    }
+
     fun hide() {
         removeCallbacks(openMenu)
         menu?.dismiss()

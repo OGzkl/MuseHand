@@ -54,6 +54,14 @@ internal class TypeCommand(
         requestedField?.let {
             if (field.password || !phone.matchesFocus(it, field)) return fail("ref focus changed")
         }
+        if (p.flag("skip_duplicate")==true && p.flag("clear")==true && p.flag("enter")!=true &&
+            !field.password && field.text==text && phone.reread(field)?.let { !it.password && it.ref==field.ref && it.text==text }==true &&
+            phone.activePackage()==initialPackage && phone.windowId()==initialWindow) {
+            fields["already_satisfied"]=JsonPrimitive(true)
+            fields["committed"]=JsonPrimitive(true)
+            fields["length"]=JsonPrimitive(PlanChars.length(text))
+            return results.finish(start,before,fields,expect=Expectation.from(p))
+        }
         val outcome = typer.type(field, text, methods, p.flag("clear") == true)
         fields["method"] = JsonPrimitive(outcome.method?.wire ?: methods.first().wire)
         fields["length"] = JsonPrimitive(PlanChars.length(text))
@@ -87,7 +95,7 @@ internal class TypeCommand(
             val epoch = phone.inputEpoch()
             val field = phone.focusedField()
             if (field != null && !field.password && phone.matchesFocus(target, field)) {
-                if (target.focused) return field
+                if (target.focused || phone.keyboardSuppressed) return field
                 // Keyboard windows can replace the connection without changing the focused node.
                 clock.sleep(120)
                 if (epoch == phone.inputEpoch() && phone.matchesFocus(target, field))

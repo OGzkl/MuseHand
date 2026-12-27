@@ -6,6 +6,8 @@ package gg.neighbor.musedive.a11y
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -19,6 +21,7 @@ internal class CursorMotion(
     val start: Long, private val x0: Float, private val y0: Float,
     val targetX: Float, val targetY: Float, private val travel: Long, val hold: Long,
     val swipe: Boolean = true, val secondTap: Long = 0,
+    val guide: Boolean = false, val hint: String? = null,
 ) {
     private fun progress(now: Long): Float {
         val t = ((now - start).toFloat() / travel.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -35,6 +38,26 @@ class MuseCursor(private val service: PilotAccessibilityService) {
     private val windows by lazy { service.getSystemService(WindowManager::class.java) }
     private var view: Pointer? = null
     private var motion: CursorMotion? = null
+    private var captureHidden = false
+
+    /** Hide/show without destroying the window so full-display screenshots stay free of cursor echo. */
+    fun setCaptureHidden(hidden: Boolean): Boolean {
+        captureHidden = hidden
+        val v = view ?: return false
+        val wasVisible = v.alpha > 0f && motion != null
+        v.alpha = if (hidden) 0f else 1f
+        return wasVisible
+    }
+
+    /** Click-through Guide / Show Mode highlight with optional short instruction capsule. */
+    fun guide(x: Float, y: Float, hint: String?, durationMs: Long) {
+        val start = SystemClock.uptimeMillis()
+        val clean = hint?.trim()?.take(48)?.ifEmpty { null }
+        val hold = durationMs.coerceIn(1000L, 15_000L)
+        main.post {
+            show(CursorMotion(start, x, y, x, y, 1, hold, swipe = false, guide = true, hint = clean))
+        }
+    }
 
     fun tap(x: Float, y: Float, hold: Long, secondTap: Long = 0) {
         val start = SystemClock.uptimeMillis()
@@ -65,6 +88,7 @@ class MuseCursor(private val service: PilotAccessibilityService) {
                 }
             }
             // Losing the service token during a transition must not fail the phone command.
+            if (captureHidden) pointer.alpha = 0f
             try {
                 windows.addView(pointer, params)
                 view = pointer
@@ -107,9 +131,15 @@ class MuseCursor(private val service: PilotAccessibilityService) {
             getLocationOnScreen(origin)
             canvas.translate(-origin[0].toFloat(), -origin[1].toFloat())
             canvas.scale(density, density)
+            val age = now - m.start
+            if (m.guide) {
+                drawGuide(canvas, m, age, alpha)
+                postInvalidateOnAnimation()
+                return
+            }
             if (!m.swipe) {
-                ripple(canvas, m, now - m.start)
-                if (m.secondTap > 0) ripple(canvas, m, now - m.start - m.secondTap)
+                ripple(canvas, m, age)
+                if (m.secondTap > 0) ripple(canvas, m, age - m.secondTap)
             }
             val x = m.x(now) / density
             val y = m.y(now) / density
@@ -135,11 +165,60 @@ class MuseCursor(private val service: PilotAccessibilityService) {
             paint.style = Paint.Style.FILL
             canvas.drawCircle(0f, 0f, 3.5f, paint)
             // No frames are needed while a stationary pointer waits for the fade.
-            val age = now - m.start
             val still = if (m.swipe) age >= m.hold else age >= m.secondTap + 380
             if (still && age < m.hold + 480) {
                 postInvalidateDelayed(m.hold + 480 - age)
             } else postInvalidateOnAnimation()
+        }
+
+        private fun drawGuide(canvas: Canvas, m: CursorMotion, age: Long, alpha: Float) {
+            val cx = m.targetX / density
+            val cy = m.targetY / density
+            val phase = ((age % 900L) / 900f).coerceIn(0f, 1f)
+            // Outer pulsing beacon ring
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3.2f * (1f - 0.5f * phase)
+            paint.color = GUIDE_TEAL
+            paint.alpha = (220 * (1f - phase) * alpha).toInt()
+            canvas.drawCircle(cx, cy, 16f + 26f * phase, paint)
+            // High-contrast target halo
+            paint.strokeWidth = 6f
+            paint.color = android.graphics.Color.WHITE
+            paint.alpha = (240 * alpha).toInt()
+            canvas.drawCircle(cx, cy, 18f, paint)
+            paint.strokeWidth = 3.5f
+            paint.color = GUIDE_TEAL
+            paint.alpha = (255 * alpha).toInt()
+            canvas.drawCircle(cx, cy, 18f, paint)
+            paint.style = Paint.Style.FILL
+            paint.alpha = (255 * alpha).toInt()
+            canvas.drawCircle(cx, cy, 4f, paint)
+            val label = m.hint ?: return
+            paint.textSize = 13f
+            paint.typeface = Typeface.DEFAULT_BOLD
+            val textW = paint.measureText(label)
+            val padX = 12f
+            val pillW = textW + padX * 2f
+            val pillH = 28f
+            val maxW = (width / density).coerceAtLeast(100f)
+            val left = (cx - pillW / 2f).coerceIn(10f, (maxW - pillW - 10f).coerceAtLeast(10f))
+            val top = if (cy > 68f) cy - 26f - pillH else cy + 26f
+            val rect = RectF(left, top, left + pillW, top + pillH)
+            paint.style = Paint.Style.FILL
+            paint.color = 0xE6141A21.toInt()
+            paint.alpha = (235 * alpha).toInt()
+            canvas.drawRoundRect(rect, 14f, 14f, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.5f
+            paint.color = GUIDE_TEAL
+            paint.alpha = (220 * alpha).toInt()
+            canvas.drawRoundRect(rect, 14f, 14f, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = android.graphics.Color.WHITE
+            paint.alpha = (255 * alpha).toInt()
+            val fm = paint.fontMetrics
+            val baseline = rect.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(label, rect.left + padX, baseline, paint)
         }
 
         private fun ripple(canvas: Canvas, m: CursorMotion, age: Long) {
@@ -153,5 +232,5 @@ class MuseCursor(private val service: PilotAccessibilityService) {
         }
     }
 
-    private companion object { const val ORANGE = 0xFFE5532D.toInt() }
+    private companion object { const val ORANGE = 0xFFE5532D.toInt(); const val GUIDE_TEAL = 0xFF10B981.toInt() }
 }

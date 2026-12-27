@@ -24,9 +24,20 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun AvatarButton(modifier: Modifier, label: String, enabled: Boolean, press: () -> Unit,
-                          renderSize: Dp, content: @Composable () -> Unit) {
+                          renderSize: Dp, listening: Boolean = false, onReleaseListening: () -> Unit = {},
+                          content: @Composable () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val held by source.collectIsPressedAsState()
+    var pressedAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(held, listening) {
+        if (held) {
+            if (pressedAt == 0L) pressedAt = android.os.SystemClock.uptimeMillis()
+        } else if (pressedAt > 0L) {
+            val duration = android.os.SystemClock.uptimeMillis() - pressedAt
+            pressedAt = 0L
+            if (listening && duration >= 450L) onReleaseListening()
+        }
+    }
     val focused by source.collectIsFocusedAsState()
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()

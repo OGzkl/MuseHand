@@ -83,20 +83,7 @@ fun HomeScreen(setup: SetupState, onDetails: () -> Unit, onSetup: () -> Unit, on
     LaunchedEffect(setup.paired) { if (!setup.paired) app.status.draft.value = "" }
     val ready = running && setup.essentials && !policy.paused && !working &&
         link == gg.neighbor.musedive.AppStatus.Link.Ready && phase == gg.neighbor.musedive.core.cue.TalkPhase.IDLE
-    HomePanel(home, banner, { app.status.banner.value = null }, onDetails, portrait = portrait, motion = intro.clip,
-        pendingWelcome = intro.pending,
-        name = name ?: "Muse", history = history,
-        clearHistory = { app.chat.clear(); app.journal.newTurn() },
-        outcome = end?.takeIf { it == gg.neighbor.musedive.cue.TaskEnd.INTERRUPTED && history.lastOrNull()?.notice != true }
-            ?.let { stringResource(it.message) }.orEmpty(),
-        textInFlight = textInFlight,
-        composer = if (ready || textInFlight) ({
-            MessageBar(draft, ready && !textInFlight, { app.status.draft.value = it }, {
-                if (MuseLinkService.instance?.talk?.sendText() != true)
-                    android.widget.Toast.makeText(context, R.string.text_busy, android.widget.Toast.LENGTH_SHORT).show()
-            }, if (setup.microphone) ({ TalkTrigger.press(context) }) else null)
-        }) else null,
-        press = {
+    val press: () -> Unit = {
         when (home.primary) {
             Primary.TALK, Primary.SEND -> TalkTrigger.press(context)
             Primary.STOP -> context.startService(Intent(context, MuseLinkService::class.java).setAction(MuseLinkService.ACTION_STOP_WORK))
@@ -105,11 +92,41 @@ fun HomeScreen(setup: SetupState, onDetails: () -> Unit, onSetup: () -> Unit, on
             Primary.PAIR -> onPair()
             Primary.SETUP -> onSetup()
         }
-    })
+    }
+    val cancelWait = home.talking && home.primary == Primary.TALK
+    val alternate = when {
+        ready -> null
+        cancelWait -> R.string.cancel_turn
+        home.primary != Primary.TALK -> home.primary.label
+        else -> null
+    }
+    HomePanel(home, banner, { app.status.banner.value = null }, onDetails, portrait = portrait, motion = intro.clip,
+        pendingWelcome = intro.pending,
+        name = name ?: "Muse", history = history,
+        clearHistory = { app.chat.clear(); app.journal.newTurn() },
+        outcome = end?.takeIf { it == gg.neighbor.musedive.cue.TaskEnd.INTERRUPTED && history.lastOrNull()?.notice != true }
+            ?.let { stringResource(it.message) }.orEmpty(),
+        textInFlight = textInFlight,
+        phaseOverride = when {
+            policy.paused && end == gg.neighbor.musedive.cue.TaskEnd.HANDOFF -> R.string.wait_owner
+            working && !policy.paused -> R.string.home_phase_working
+            ready -> R.string.home_phase_ready
+            else -> home.phase
+        },
+        composer = if (setup.agreed && setup.paired) ({
+            MessageBar(draft, ready && !textInFlight, { app.status.draft.value = it }, {
+                if (MuseLinkService.instance?.talk?.sendText() != true)
+                    android.widget.Toast.makeText(context, R.string.text_busy, android.widget.Toast.LENGTH_SHORT).show()
+            }, if (setup.microphone) ({ TalkTrigger.press(context) }) else null, alternate) {
+                if (cancelWait) MuseLinkService.instance?.cancelPendingTurn() else press()
+            }
+        }) else null,
+        press = press)
 }
 
 @Composable
-internal fun MessageBar(value: String, enabled: Boolean, edit: (String) -> Unit, send: () -> Unit, voice: (() -> Unit)?) {
+internal fun MessageBar(value: String, enabled: Boolean, edit: (String) -> Unit, send: () -> Unit, voice: (() -> Unit)?,
+    alternate: Int? = null, onAlternate: () -> Unit = {}) {
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val submit = {
         if (enabled && value.isNotBlank()) {
@@ -128,7 +145,8 @@ internal fun MessageBar(value: String, enabled: Boolean, edit: (String) -> Unit,
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { submit() }),
         )
         val action = Modifier.widthIn(max = (LocalLayout.current.chatWidth * .36f).coerceAtLeast(48.dp))
-        if (enabled && value.isEmpty() && voice != null) Key(stringResource(R.string.action_talk), voice, action, fill = Signal.hero)
+        if (alternate != null) Key(stringResource(alternate), onAlternate, action, fill = Signal.hero)
+        else if (enabled && value.isEmpty() && voice != null) Key(stringResource(R.string.action_talk), voice, action, fill = Signal.hero)
         else Key(stringResource(R.string.home_send), submit, action, fill = Signal.hero, enabled = enabled && value.isNotBlank())
     }
 }
@@ -138,6 +156,7 @@ internal fun HomePanel(home: HomeModel, banner: Finish?, dismiss: () -> Unit, de
     composer: (@Composable () -> Unit)? = null,
     shortcuts: (@Composable () -> Unit)? = null,
     textInFlight: Boolean = false,
+    phaseOverride: Int? = null,
     pendingWelcome: Boolean = false,
     motion: java.io.File? = null, name: String = "Muse", outcome: String = "",
     history: List<ChatLine> = emptyList(), clearHistory: (() -> Unit)? = null,
@@ -157,7 +176,7 @@ internal fun HomePanel(home: HomeModel, banner: Finish?, dismiss: () -> Unit, de
         move.animateTo(if (entered) 1f else 0f, tween(if (entered) 820 else 460, easing = FastOutSlowInEasing))
     }
     val greeting = !entered && motion?.name?.startsWith("waking-") == true && home.primary != Primary.STOP && !home.talking
-    val phaseLabel = if (composer != null && !textInFlight) R.string.home_phase_ready else home.phase
+    val phaseLabel = phaseOverride ?: home.phase
     val ready = phaseLabel == R.string.home_phase_ready && !home.talking && home.primary != Primary.STOP
     val waiting = pendingWelcome && ready && !entered && !greeting
     // 0 = welcome, 1 = invisible text at the handover, 2 = ready.
@@ -216,7 +235,7 @@ internal fun HomePanel(home: HomeModel, banner: Finish?, dismiss: () -> Unit, de
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.height(top * (1f - lift) + minOf(top, 12.dp) * lift))
                     val tap = home.primary == Primary.STOP || !textInFlight && (home.primary == Primary.TALK || home.primary == Primary.SEND)
-                    AvatarButton(Modifier.size(diameter), label, tap, press, renderSize) {
+                    AvatarButton(Modifier.size(diameter), label, tap, press, renderSize, listening = home.primary == Primary.SEND, onReleaseListening = gg.neighbor.musedive.talk.TalkTrigger::finishListeningNow) {
                         androidx.compose.animation.Crossfade(portrait, Modifier.fillMaxSize(),
                             animationSpec = tween(500), label = "portrait") { face ->
                             if (face == null) Sprout(home.look.mode, Modifier.fillMaxSize())
@@ -255,7 +274,7 @@ internal fun HomePanel(home: HomeModel, banner: Finish?, dismiss: () -> Unit, de
                     if (entered) ChatTimeline(messages, name, limit, Modifier.fillMaxWidth().weight(1f))
                 }
             }
-            if (home.primary == Primary.STOP) {
+            if (home.primary == Primary.STOP && composer == null) {
                 Text(stringResource(R.string.task_stop_hint), style = MuseType.note, color = palette.ink2,
                     modifier = Modifier.padding(vertical = layout.vertical), textAlign = TextAlign.Center)
             } else if (composer != null) composer()

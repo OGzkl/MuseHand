@@ -16,10 +16,27 @@ internal object ConsistencyAudit {
     private val amount = Regex("""(?:[¥￥$€£])?(\d+(?:\.\d+)?)(?:元|块|円)?""")
     private fun clean(s: String) = s.lowercase().replace(spaces, "").replace('￥', '¥')
 
+    private val opposite = listOf("允许" to "拒绝", "同意" to "不同意", "启用" to "禁用",
+        "允许" to "不允许", "allow" to "deny", "accept" to "decline")
+    private val labeledPrice = Regex("""[¥￥$€£]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?[元円块]""")
+
+    internal fun evidence(label: String, lines: List<String>): String? {
+        if (lines.size <= 1) return lines.singleOrNull()
+        val value = clean(label)
+        if (price.containsMatchIn(value)) {
+            val prices = lines.flatMap { line -> labeledPrice.findAll(line).map { it.value }.toList() }
+            if (prices.size == 1 && amount.matches(value)) return prices.single()
+        }
+        if (state.matches(value)) return lines.singleOrNull { state.matches(clean(it)) }
+        if (lines.any { clean(it) == value }) return label
+        return lines.joinToString(" ").takeIf { it.length <= 160 }
+    }
+
     fun contradicts(a: String, b: String): Boolean {
         val x = clean(a)
         val y = clean(b)
         if (x.isBlank() || y.isBlank() || x == y) return false
+        if (opposite.any { (a, b) -> x == a && y == b || x == b && y == a }) return true
         val ax = amount.matchEntire(x)?.groupValues?.get(1)?.toBigDecimalOrNull()
         val ay = amount.matchEntire(y)?.groupValues?.get(1)?.toBigDecimalOrNull()
         if (ax != null && ay != null) return ax.compareTo(ay) != 0
@@ -38,8 +55,11 @@ internal object ConsistencyAudit {
                       retry: Boolean, image: Boolean) {
         if (target.editable || target.password || target.text.isBlank() || snap.protectedContent ||
             snap.incomplete || ScreenSafety.risky(snap.items) || ScreenSafety.privateWindow(snap.visiblePackages, snap.packageName)) return
-        if (!retry && !image && !price.containsMatchIn(target.text) && !state.matches(target.text) &&
+        val ambiguous=snap.items.any { it!==target && it.text==target.text && it.windowId==target.windowId &&
+            (it.centerX!=target.centerX || it.centerY!=target.centerY) }
+        if (!ambiguous && !retry && !image && !price.containsMatchIn(target.text) && !state.matches(target.text) &&
             target.role !in setOf("Switch", "ToggleButton", "CheckBox")) return
+        phone.diagnostics?.mark("visual_audit","insufficient")
         val before = frames.state(snap) ?: throw InputStopped()
         val w = snap.width
         val h = snap.height
@@ -53,10 +73,16 @@ internal object ConsistencyAudit {
         if (shot !is Screenshot.Local || v.width <= 0 || v.height <= 0) return
         val lines = v.lines ?: return
         if (ScreenSafety.risky(lines)) throw HumanRequired()
-        val evidence = lines.filter {
+        val candidates = lines.filter {
+            !it.password && !it.editable &&
             it.text.isNotBlank() && it.centerX * w / v.width in target.left..target.right &&
                 it.centerY * h / v.height in target.top..target.bottom
-        }.singleOrNull() ?: return
-        if (contradicts(target.text, evidence.text)) throw AuditBlocked(target.text, evidence.text)
+        }.sortedWith(compareBy<ScreenItem> { it.top }.thenBy { it.left }).map { it.text }
+        val evidence = evidence(target.text, candidates) ?: return
+        if (contradicts(target.text, evidence)) {
+            phone.diagnostics?.mark("visual_audit","conflict")
+            throw AuditBlocked(target.text, evidence)
+        }
+        phone.diagnostics?.mark("visual_audit",if (clean(target.text)==clean(evidence)) "exact" else "inconclusive")
     }
 }

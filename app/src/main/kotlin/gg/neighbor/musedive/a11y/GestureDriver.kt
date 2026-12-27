@@ -46,16 +46,17 @@ class GestureDriver(
                 }
             }
         }
+        val (gx, gy) = microJitter(x, y, node)
         val gesture = GestureDescription.Builder()
         when (kind) {
-            TapKind.Single -> gesture.addStroke(stroke(x, y, x, y, 0, TAP_MS))
+            TapKind.Single -> gesture.addStroke(stroke(gx, gy, gx, gy, 0, TAP_MS))
             TapKind.Double -> {
-                gesture.addStroke(stroke(x, y, x, y, 0, TAP_MS))
-                gesture.addStroke(stroke(x, y, x, y, TAP_MS + DOUBLE_GAP_MS, TAP_MS))
+                gesture.addStroke(stroke(gx, gy, gx, gy, 0, TAP_MS))
+                gesture.addStroke(stroke(gx, gy, gx, gy, TAP_MS + DOUBLE_GAP_MS, TAP_MS))
             }
-            is TapKind.Long -> gesture.addStroke(stroke(x, y, x, y, 0, kind.ms.toLong()))
+            is TapKind.Long -> gesture.addStroke(stroke(gx, gy, gx, gy, 0, kind.ms.toLong()))
         }
-        return if (guarded(x, y, x, y, gesture.build(), ::indicate)) "gesture" else null
+        return if (guarded(gx, gy, gx, gy, gesture.build(), ::indicate)) "gesture" else null
     }
 
     suspend fun swipe(fromX: Double, fromY: Double, toX: Double, toY: Double, durationMs: Long, fling: Boolean = false): Boolean {
@@ -65,10 +66,7 @@ class GestureDriver(
         val endY = display.toPx(toY)
         val moveMs = durationMs.coerceAtLeast(1)
         if (!fling && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (x != endX || y != endY)) {
-            val movePath = Path().apply {
-                moveTo(x, y)
-                lineTo(endX, endY)
-            }
+            val movePath = curvedPath(x, y, endX, endY)
             val moveStroke = GestureDescription.StrokeDescription(movePath, 0, moveMs, true)
             val movedOk = guarded(x, y, endX, endY, GestureDescription.Builder().addStroke(moveStroke).build()) {
                 cursor?.swipe(x, y, endX, endY, moveMs + SWIPE_DWELL_MS)
@@ -89,11 +87,40 @@ class GestureDriver(
         }
     }
 
-    private fun stroke(x1: Float, y1: Float, x2: Float, y2: Float, start: Long, duration: Long): GestureDescription.StrokeDescription {
-        val path = Path().apply {
+    private fun microJitter(x: Float, y: Float, node: AccessibilityNodeInfo?): Pair<Float, Float> {
+        if (node == null) return x to y
+        val box = Rect().also(node::getBoundsInScreen)
+        if (box.width() < 24 || box.height() < 24) return x to y
+        val maxDx = minOf(display.toPx(1.5), box.width() * 0.15f)
+        val maxDy = minOf(display.toPx(1.5), box.height() * 0.15f)
+        val seed = android.os.SystemClock.uptimeMillis()
+        val ox = (((seed % 7L) - 3L) / 3f) * maxDx
+        val oy = ((((seed / 7L) % 7L) - 3L) / 3f) * maxDy
+        val nx = (x + ox).coerceIn(box.left + 4f, box.right - 4f)
+        val ny = (y + oy).coerceIn(box.top + 4f, box.bottom - 4f)
+        return nx to ny
+    }
+
+    private fun curvedPath(x1: Float, y1: Float, x2: Float, y2: Float): Path {
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        return Path().apply {
             moveTo(x1, y1)
-            lineTo(x2, y2)
+            if (dist > 24f) {
+                val sign = if ((android.os.SystemClock.uptimeMillis() and 1L) == 0L) 1f else -1f
+                val bow = (dist * 0.008f).coerceIn(1f, 3.5f) * sign
+                val cx = (x1 + x2) / 2f + (-dy / dist) * bow
+                val cy = (y1 + y2) / 2f + (dx / dist) * bow
+                quadTo(cx, cy, x2, y2)
+            } else {
+                lineTo(x2, y2)
+            }
         }
+    }
+
+    private fun stroke(x1: Float, y1: Float, x2: Float, y2: Float, start: Long, duration: Long): GestureDescription.StrokeDescription {
+        val path = if (x1 == x2 && y1 == y2) Path().apply { moveTo(x1, y1); lineTo(x2, y2) } else curvedPath(x1, y1, x2, y2)
         return GestureDescription.StrokeDescription(path, start, duration.coerceAtLeast(1))
     }
 

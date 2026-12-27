@@ -1,0 +1,9 @@
+<resources>
+    <string name="daily_acceleration">日常の準備設定（記録とは独立）</string>
+    <string name="prep_compat">互換</string>
+    <string name="prep_standard">標準</string>
+    <string name="prep_smart">自動</string>
+    <string name="prep_high">高性能</string>
+    <string name="defer_updates">操作中は対応する更新・評価の案内を後回しにする</string>
+    <string name="remember_navigation">確認済みの設定画面の経路を7日間保存（オフで削除）</string>
+</resources>

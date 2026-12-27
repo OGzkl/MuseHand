@@ -10,7 +10,9 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import gg.neighbor.musedive.core.command.ActionSpeed
 import gg.neighbor.musedive.core.muse.MuseVoiceNote
+import gg.neighbor.musedive.museDive
 import gg.neighbor.musedive.core.muse.VoiceEndDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -45,7 +47,12 @@ class VoiceRecorder(private val context: Context) {
             recorder.release()
             return@withContext null
         }
-        val detector = VoiceEndDetector(rate)
+        val (quietSec, resumedSec) = when (context.museDive.prefs.actionSpeed.value) {
+            ActionSpeed.FAST -> VoiceEndDetector.FAST_QUIET_SECONDS to VoiceEndDetector.FAST_RESUMED_SECONDS
+            ActionSpeed.BALANCED -> VoiceEndDetector.BALANCED_QUIET_SECONDS to VoiceEndDetector.BALANCED_RESUMED_SECONDS
+            ActionSpeed.STABLE -> VoiceEndDetector.QUIET_SECONDS to VoiceEndDetector.RESUMED_SECONDS
+        }
+        val detector = VoiceEndDetector(rate, quietSec, resumedSec)
         val kept = ArrayList<ShortArray>()
         var skip = rate * SKIP_MS / 1000
         try {

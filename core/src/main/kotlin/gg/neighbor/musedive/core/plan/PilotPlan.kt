@@ -17,6 +17,8 @@ data class PilotPlan(val steps: List<Step>) {
         /** Tier-0 direct Settings sub-page jump (zero intermediate navigation steps). */
         data class OpenPage(val page: SystemPage) : Step()
         data class Tap(val labels: List<String>) : Step()
+        /** Optional single-step conditional guard: taps only if uniquely present on screen now, otherwise advances safely. */
+        data class OptTap(val labels: List<String>) : Step()
         data class Ensure(val control: String, val goal: String) : Step()
         data class See(val labels: List<String>) : Step()
         data object Back : Step()

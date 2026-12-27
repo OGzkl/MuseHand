@@ -53,19 +53,67 @@ class OptimizationDeviceTest {
     private val context = inst.targetContext
 
     @Test
+    fun boundedCollectionAndControl() = runBlocking {
+        requireService()
+        ActivityScenario.launch(TestTargetActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContentView(android.widget.ScrollView(activity).apply {
+                    addView(android.widget.LinearLayout(activity).apply {
+                        orientation=android.widget.LinearLayout.VERTICAL
+                        setPadding(60,240,60,80)
+                        addView(android.widget.CheckBox(activity).apply { text="Local check" })
+                        repeat(60) { n -> addView(android.widget.TextView(activity).apply {
+                            text="Entry $n"
+                            minHeight=180
+                        }) }
+                    })
+                })
+            }
+            val phone=AccessibilityPhone(context)
+            val dispatcher=PhoneDispatcher(phone,AndroidClock)
+            SystemClock.sleep(1400)
+            assertEquals(context.packageName,phone.activePackage())
+            repeat(2) { n ->
+                val read=dispatcher.handle("phone.screen",buildJsonObject { put("auto_route",true) })
+                val body=read.getValue("payload").jsonObject
+                assertEquals("tree",body.getValue("route").jsonPrimitive.content)
+                val response=dispatcher.handle("phone.tap",buildJsonObject {
+                    put("label","Local check")
+                    put("observation_id",body.getValue("observation_id"))
+                    put("desired_checked",true)
+                    put("receipt","auto")
+                })
+                val result=response["payload"]?.jsonObject
+                assertEquals(response.toString(),"true",result?.get("expect_matched")?.toString())
+                assertEquals(n==1,result?.containsKey("already_satisfied")==true)
+                SystemClock.sleep(350)
+            }
+            val list=dispatcher.handle("phone.read_list",buildJsonObject {
+                put("package",context.packageName)
+                put("max_scrolls",1)
+            })
+            val data=list["payload"]?.jsonObject
+            assertEquals(list.toString(),"1",data?.get("scrolls")?.toString())
+            assertEquals(list.toString(),"2",data?.get("pages")?.toString())
+        }
+        Unit
+    }
+
+    @Test
     fun phaseOneRefs() = runBlocking {
-        inst.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
-        val deadline = SystemClock.uptimeMillis() + 10000
-        while (PilotAccessibilityService.current == null && SystemClock.uptimeMillis() < deadline)
-            SystemClock.sleep(100)
+        requireService()
         assertNotNull(PilotAccessibilityService.current)
         SystemClock.sleep(800)
         ActivityScenario.launch(TestTargetActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 activity.setContentView(android.widget.LinearLayout(activity).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
-                    setPadding(48, 160, 48, 0)
-                    val status = android.widget.TextView(activity).apply { text = "Ready" }
+                    setPadding(48, (resources.displayMetrics.heightPixels * .16).toInt(), 48, 0)
+                    val status = android.widget.TextView(activity).apply {
+                        importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+                        text = "Ready"
+                    }
                     addView(status)
                     addView(android.widget.Button(activity).apply {
                         text = "Apply"
@@ -121,7 +169,13 @@ class OptimizationDeviceTest {
                     if (type) put("text", "hello")
                 })
                 assertEquals(r["error"]?.toString(), JsonPrimitive(true), r["ok"])
-                assertEquals(JsonPrimitive("ok"), r.getValue("payload").jsonObject["exec_status"])
+                val body = r.getValue("payload").jsonObject
+                if (body["exec_status"] != JsonPrimitive("ok")) {
+                    val after = read("dsl")["screen_dsl"].toString()
+                    report("tap_probe", "type=$type via=${body["via"]} changed=${body["screen_changed"]} " +
+                        "ready=${page.toString().contains("Ready")} applied=${after.contains("Applied")} stillReady=${after.contains("Ready")}")
+                }
+                assertEquals(JsonPrimitive("ok"), body["exec_status"])
             }
             val mismatch = dispatcher.handle("phone.tap", buildJsonObject { put("label", "19.00") })
             val conflict = mismatch.getValue("payload").jsonObject
@@ -395,6 +449,7 @@ class OptimizationDeviceTest {
             assertEquals("wifi", op["page"]!!.jsonPrimitive.content)
             assertEquals("com.android.settings", op["package"]!!.jsonPrimitive.content)
             val actionObsId = op["observation_id"]?.jsonPrimitive?.content
+            if (actionObsId == null) report("open_probe", "active=${phone.activePackage()} root=${phone.snapshot()!=null} window=${phone.windowId()}")
             assertNotNull("phone.open action result must issue reusable observation_id", actionObsId)
             report("tier0_open_wifi", "ok=true via=system_intent elapsed=${openMs}ms action_obs_issued=true")
 

@@ -37,6 +37,14 @@ internal object TargetFilter {
                         put("index", index)
                         put("region", region(item, snap.height))
                         item.row?.let { put("row", it) }
+                        item.column?.let { put("column", it) }
+                        if (item.listKey != null && item.row != null && !snap.protectedContent && !snap.incomplete) {
+                            snap.items.firstOrNull { sibling ->
+                                !sibling.password && !sibling.editable && !sibling.clickable && sibling.text.isNotBlank() &&
+                                    sibling.app == item.app && sibling.windowId == item.windowId &&
+                                    sibling.listKey == item.listKey && sibling.row == item.row && sibling.column == item.column
+                            }?.let { put("row_title", it.text.take(80)) }
+                        }
                         item.role?.let { put("role", it) }
                         item.within?.let { put("within", it) }
                         item.resourceId?.let { put("resource_id", it) }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** Process-local counters, no arguments, package names, screen contents or conversation. */
 class TaskMetrics {
+    var onFinish: ((Sample) -> Unit)? = null
     data class Sample(val elapsedMs: Long, val localMs: Long, val steps: Int, val success: Boolean,
                       val firstCommandMs: Long?, val recovered: Int)
     private val recent = MutableStateFlow<List<Sample>>(emptyList())
@@ -50,6 +51,7 @@ class TaskMetrics {
         // Exclude the notification's quiet-period timeout after the last completed command.
         val elapsed = ((if (interrupted) now else last ?: now) - start).coerceAtLeast(0)
         recent.value = (listOf(Sample(elapsed, local, steps, success && !unresolved, first, recovered)) + recent.value).take(30)
+        onFinish?.invoke(recent.value.first())
         reset()
     }
 

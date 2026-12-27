@@ -45,6 +45,7 @@ internal suspend fun scrollUntilTarget(
     val current = snapshot() ?: throw PlanExecutor.Stop(Reason.LABEL_NOT_FOUND)
     if (ScreenText.exactMatches(current.items, labels).isNotEmpty()) return
     var lastSig = TreeSignature.structural(current)
+    val visited = mutableSetOf(TreeSignature.of(current))
     repeat(maxScrolls) {
         check()
         val start = clock.nowMs()
@@ -53,7 +54,7 @@ internal suspend fun scrollUntilTarget(
         val snap = snapshot() ?: throw PlanExecutor.Stop(Reason.LABEL_NOT_FOUND)
         if (ScreenText.exactMatches(snap.items, labels).isNotEmpty()) return
         val sig = TreeSignature.structural(snap)
-        if (sig == lastSig) throw PlanExecutor.Stop(Reason.LABEL_NOT_FOUND)
+        if (!visited.add(TreeSignature.of(snap))) throw PlanExecutor.Stop(Reason.LABEL_NOT_FOUND)
         lastSig = sig
     }
     throw PlanExecutor.Stop(Reason.LABEL_NOT_FOUND)

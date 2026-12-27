@@ -175,6 +175,7 @@ object ShizukuBridge {
         }
         _state.value = next
         if (next != ShizukuState.READY) {
+            animationsZeroActive = false
             boundService?.let { runCatching { it.setTaskBoost(false, taskOwner) } }
             boundService = null
             binding = false
@@ -212,10 +213,18 @@ object ShizukuBridge {
     }
 
     private val taskOwner = android.os.Binder()
+    @Volatile internal var animationsZeroActive: Boolean = false
+        private set
 
     fun setTaskBoost(context: Context, prefs: AppPrefs, enabled: Boolean) {
         val remote = if (enabled) service(context, prefs) else boundService
-        if (remote != null) runCatching { remote.setTaskBoost(enabled, taskOwner) }
+        if (remote != null) {
+            val scale = prefs.taskScale.value
+            val ok = runCatching { remote.setScaledBoost(enabled, taskOwner, scale) }.getOrDefault(false)
+            animationsZeroActive = enabled && ok && scale == "0"
+        } else {
+            animationsZeroActive = false
+        }
     }
 
     fun recoverAccessibility(context: Context, prefs: AppPrefs, componentName: String): Boolean {
@@ -227,6 +236,7 @@ object ShizukuBridge {
         pendingEnable = false
         prefs.setShizukuEnabled(false)
         _lastNotice.value = null
+        animationsZeroActive = false
         boundService?.let { runCatching { it.setTaskBoost(false, taskOwner) } }
         unbindService()
     }
@@ -255,7 +265,7 @@ object ShizukuBridge {
             .daemon(false)
             .processNameSuffix("shizuku_screen")
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE * 10 + 2)
+            .version(BuildConfig.VERSION_CODE * 10 + 4)
             .also { serviceArgs = it }
         binding = true
         backend.bindUserService(args, connection)

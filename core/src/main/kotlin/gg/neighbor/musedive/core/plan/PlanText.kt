@@ -41,7 +41,7 @@ object PlanText {
     private val LINE_BREAKS = setOf('\n', '\r', ';')
     private val STEP_NUMBER_MARKS = setOf('.', ')', ':')
 
-    private enum class Verb { HOME, OPEN, OPEN_PAGE, TAP, SEE, ENSURE, BACK, SCROLL, SCROLL_UNTIL, WAIT, WAIT_UNTIL, TYPE, FILL, ENTER }
+    private enum class Verb { HOME, OPEN, OPEN_PAGE, TAP, OPT_TAP, SEE, ENSURE, BACK, SCROLL, SCROLL_UNTIL, WAIT, WAIT_UNTIL, TYPE, FILL, ENTER }
 
     private class Line(val number: Int, text: String) {
         val word: String
@@ -111,6 +111,7 @@ object PlanText {
             Verb.OPEN -> Step.Open(alternatives(line))
             Verb.OPEN_PAGE -> Step.OpenPage(systemPage(line))
             Verb.TAP -> Step.Tap(alternatives(line))
+            Verb.OPT_TAP -> Step.OptTap(alternatives(line))
             Verb.SEE -> Step.See(alternatives(line))
             Verb.ENSURE -> {
                 val pair = line.argument.split("->").map { trimmed(it) }
@@ -207,6 +208,7 @@ object PlanText {
         is Step.Open -> written(Verb.OPEN, listed(step.names))
         is Step.OpenPage -> written(Verb.OPEN_PAGE, step.page.wire)
         is Step.Tap -> written(Verb.TAP, listed(step.labels))
+        is Step.OptTap -> written(Verb.OPT_TAP, listed(step.labels))
         is Step.See -> written(Verb.SEE, listed(step.labels))
         is Step.Ensure -> written(Verb.ENSURE, "${step.control} -> ${step.goal}")
         Step.Back -> written(Verb.BACK)

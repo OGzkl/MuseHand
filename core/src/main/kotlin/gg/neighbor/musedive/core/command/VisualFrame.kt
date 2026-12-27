@@ -8,12 +8,14 @@ import kotlinx.serialization.json.JsonPrimitive
 class ShotRequest(val quality: Double, val budget: Int, val vision: VisionRequest? = null,
     val crop: String? = null, val valid: () -> Boolean) {
     var cropDp: ScreenItem? = null
+    var reduceResolution = false
     fun fit(captures: Int = 1, encode: (Int, Double) -> Screenshot): Screenshot {
         val midQuality = minOf(quality, .50)
         val lowQuality = minOf(quality, .35)
         val passes = buildList {
-            add(ScreenCommands.CAPTURE_SIDE to quality)
-            if (midQuality != quality) add(ScreenCommands.CAPTURE_SIDE to midQuality)
+            val initialSide = if (reduceResolution) ScreenCommands.FALLBACK_SIDE else ScreenCommands.CAPTURE_SIDE
+            add(initialSide to quality)
+            if (midQuality != quality) add(initialSide to midQuality)
             add(ScreenCommands.FALLBACK_SIDE to lowQuality)
             add(ScreenCommands.COMPACT_SIDE to lowQuality)
         }.distinct()
@@ -138,12 +140,16 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
         if (f.id != p.string("frame_id")) return null
         clear()
         val nowState = state(snap) ?: return null
-        val stateOk = if (phone.strictFreshness) nowState == f.state else f.state.sameStructure(nowState)
+        val stateOk = if (phone.strictFreshness || f.crop!=null) nowState == f.state else f.state.sameStructure(nowState)
         if (clock.nowMs() - f.at !in 0L..10_000L || !stateOk) return null
         val x = p.number("image_x") ?: return null
         val y = p.number("image_y") ?: return null
         if (!x.isFinite() || !y.isFinite() || x < 0 || y < 0 || x >= f.width || y >= f.height) return null
-        f.crop?.let { return Point(it.left + x * it.width / f.width, it.top + y * it.height / f.height) }
+        f.crop?.let {
+            if (it.left<0 || it.top<0 || it.width<=0 || it.height<=0 || it.right>snap.width ||
+                it.bottom>snap.height || !it.width.isFinite() || !it.height.isFinite()) return null
+            return Point(it.left + x * it.width / f.width, it.top + y * it.height / f.height)
+        }
         return Point(x * snap.width / f.width, y * snap.height / f.height)
     }
 

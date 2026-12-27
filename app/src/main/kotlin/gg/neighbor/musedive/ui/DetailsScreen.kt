@@ -75,6 +75,10 @@ fun DetailsScreen(setup: SetupState, onBack: () -> Unit, onPair: () -> Unit, onS
     val running by MuseLinkService.running.collectAsState()
     var page by rememberSaveable { mutableStateOf("") }
     val overview = rememberLazyListState()
+    if (page == "evaluation") {
+        EvaluationScreen(app.evaluation) { page = "" }
+        return
+    }
     if (page.isNotEmpty()) {
         BackHandler { page = "" }
         val commands = page == "commands"
@@ -219,6 +223,20 @@ fun DetailsScreen(setup: SetupState, onBack: () -> Unit, onPair: () -> Unit, onS
                         ActionSpeed.BALANCED -> R.string.speed_default_hint
                         ActionSpeed.FAST -> R.string.speed_fast_hint
                     }), style = MuseType.note)
+                    val daily by app.prefs.dailyPrep.collectAsState()
+                    val defer by app.prefs.deferUpdates.collectAsState()
+                    Text(stringResource(R.string.daily_acceleration), style = MuseType.note)
+                    val options = listOf(gg.neighbor.musedive.core.command.PrepMode.BASELINE to R.string.prep_compat,
+                        gg.neighbor.musedive.core.command.PrepMode.L1 to R.string.prep_standard,
+                        gg.neighbor.musedive.core.command.PrepMode.AUTO to R.string.prep_smart,
+                        gg.neighbor.musedive.core.command.PrepMode.L2 to R.string.prep_high)
+                    for (pair in options.chunked(2)) ActionGroup(2) { item ->
+                        for ((mode,label) in pair) Key(stringResource(label), { app.prefs.setDailyPrep(mode) }, item,
+                            fill = if (daily == mode) Signal.hero else null)
+                    }
+                    Toggle(stringResource(R.string.defer_updates), defer, app.prefs::setDeferUpdates)
+                    Toggle(stringResource(R.string.remember_navigation), app.prefs.rememberNavigation.collectAsState().value,
+                        app.prefs::setRememberNavigation)
                     val shizukuChecked = shizukuEnabled && shizukuState == ShizukuState.READY
                     Toggle(stringResource(R.string.shizuku_title), shizukuChecked) { on ->
                         if (on) ShizukuBridge.requestEnable(context, app.prefs)
@@ -226,10 +244,17 @@ fun DetailsScreen(setup: SetupState, onBack: () -> Unit, onPair: () -> Unit, onS
                     }
                     if (shizukuChecked) {
                         val animations by app.prefs.taskNoAnimation.collectAsState()
-                        val keyboard by app.prefs.taskNoKeyboard.collectAsState()
                         Toggle(stringResource(R.string.task_no_animation), animations, app.prefs::setTaskNoAnimation)
-                        Toggle(stringResource(R.string.task_no_keyboard), keyboard, app.prefs::setTaskNoKeyboard)
+                        if (animations) {
+                            val scale by app.prefs.taskScale.collectAsState()
+                            ActionGroup(4) { item ->
+                                for (v in app.prefs.scaleOptions)
+                                    Key("$v×", { app.prefs.setTaskScale(v) }, item, fill=if (v==scale) Signal.hero else null)
+                            }
+                        }
                     }
+                    val keyboard by app.prefs.taskNoKeyboard.collectAsState()
+                    Toggle(stringResource(R.string.task_no_keyboard), keyboard, app.prefs::setTaskNoKeyboard)
                     val shizukuHint = when (shizukuNotice) {
                         ShizukuToggleResult.NOT_INSTALLED -> R.string.shizuku_need_install
                         ShizukuToggleResult.SERVICE_NOT_RUNNING -> R.string.shizuku_need_service
@@ -268,6 +293,7 @@ fun DetailsScreen(setup: SetupState, onBack: () -> Unit, onPair: () -> Unit, onS
                 SectionHeading("04", stringResource(R.string.activity_privacy))
                 Module {
                     ActionRow(stringResource(R.string.details_commands) + " · " + trace.size, { page = "commands" }, outward = false)
+                    ActionRow("AI 操作评估与压测", { page = "evaluation" }, outward = false)
                     ActionRow(stringResource(R.string.details_blocked) + " · " + policy.blockedPackages.size, { page = "apps" }, outward = false)
                 }
             }

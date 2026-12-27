@@ -30,6 +30,7 @@ internal class TaskJournal(context: Context) {
     val dock = MutableStateFlow(false)
 
     @Synchronized fun begin() {
+        app?.evaluation?.begin()
         active = true
         prefs.edit().putString("state", "active").apply()
         end.value = null
@@ -38,6 +39,7 @@ internal class TaskJournal(context: Context) {
 
     @Synchronized fun finish(reason: TaskEnd) {
         if (!active) return
+        app?.evaluation?.finish(reason.name)
         active = false
         prefs.edit().putString("state", reason.name).apply()
         end.value = reason

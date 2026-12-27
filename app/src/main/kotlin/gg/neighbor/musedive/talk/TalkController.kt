@@ -39,6 +39,9 @@ class TalkController(
     private val session: () -> GadgetSession?,
     private val nodeId: () -> String?,
     private val onReply: (String) -> Unit,
+    private val invalidate: () -> Unit = {},
+    private val onSteer: () -> Unit = invalidate,
+    private val prepareListening: suspend () -> Unit = {},
 ) {
     private val status = context.museDive.status
     private val recorder = VoiceRecorder(context)
@@ -59,36 +62,44 @@ class TalkController(
         if (message.isEmpty() || !live.isRegistered || app.prefs.policy.value.paused ||
             !app.prefs.agreed.value || status.working.value || turn?.isActive == true ||
             status.talk.value != TalkPhase.IDLE) return false
+        val id = turns.incrementAndGet()
         status.textInFlight.value = true
         status.draft.compareAndSet(draft, "")
-        status.talk.value = TalkPhase.SENDING
+        phase(id, TalkPhase.SENDING)
         app.journal.newTurn()
         app.chat.add(message, mine = true)
-        turn = scope.launch {
+        launchTurn(id) {
             var accepted = false
+            val evaluation = app.evaluation.submit(message)
+            var outcome = "FAILED"
             try {
-                val chat = app.prefs.voiceChat() ?: return@launch tell(R.string.text_failed)
+                val chat = app.prefs.voiceChat() ?: return@launchTurn tell(R.string.text_failed)
                 status.trace.tasks.submit(android.os.SystemClock.uptimeMillis())
-                val result = VoiceTurn(live, {}, { answer ->
+                val result = withTimeoutOrNull(TURN_LIMIT_MS) { VoiceTurn(live, {}, reply@{ answer ->
+                    if (turns.get() != id) return@reply
+                    app.evaluation.utterance(evaluation,answer,true)
                     if (app.pairing.paired.value && app.prefs.agreed.value) app.chat.add(answer)
                     onReply(answer)
-                    status.talk.value = TalkPhase.ANSWERING
-                }, onAccepted = {
+                    phase(id, TalkPhase.ANSWERING)
+                }, milestone = { app.evaluation.milestone(evaluation,it) }, onAccepted = accepted@{
+                    if (turns.get() != id) return@accepted
                     accepted = true
-                    status.talk.value = TalkPhase.THINKING
-                }).runText(chat, node, message)
-                if (result !is VoiceTurn.Outcome.Replied) tell(R.string.text_failed)
+                    phase(id, TalkPhase.THINKING)
+                }).runText(chat, node, message) }
+                outcome = if (result == null) "TIMEOUT" else if (result is VoiceTurn.Outcome.Replied) "DONE" else if (result is VoiceTurn.Outcome.NoReply) "NO_REPLY" else "FAILED"
+                if (result == null || result is VoiceTurn.Outcome.NoReply) timeout()
+                else if (result !is VoiceTurn.Outcome.Replied) tell(R.string.text_failed)
             } catch (e: kotlinx.coroutines.CancellationException) {
+                outcome = "INTERRUPTED"
                 throw e
             } catch (_: Exception) {
                 tell(R.string.text_failed)
             } finally {
-                if (!accepted && app.pairing.paired.value && app.prefs.agreed.value) {
+                app.evaluation.complete(evaluation,outcome)
+                if (!accepted && outcome != "INTERRUPTED" && app.pairing.paired.value && app.prefs.agreed.value) {
                     status.draft.compareAndSet("", draft)
-                    app.chat.add(context.getString(R.string.text_failed), notice = true)
+                    if (outcome != "TIMEOUT") app.chat.add(context.getString(R.string.text_failed), notice = true)
                 }
-                status.talk.value = TalkPhase.IDLE
-                status.textInFlight.value = false
             }
         }
         return true
@@ -102,27 +113,67 @@ class TalkController(
         }
     }
 
-    fun shutdown() {
+    @Synchronized fun finishListeningNow() {
+        if (status.talk.value == TalkPhase.LISTENING) recorder.finishNow()
+    }
+
+    @Synchronized private fun phase(id: Int, next: TalkPhase) {
+        if (turns.get() == id) status.talk.value = next
+    }
+
+    private fun launchTurn(id: Int, block: suspend () -> Unit) {
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { block() }
+        turn = job
+        job.invokeOnCompletion {
+            synchronized(this) {
+                if (turn === job) {
+                    turns.compareAndSet(id,id+1)
+                    turn = null
+                    status.talk.value = TalkPhase.IDLE
+                    status.textInFlight.value = false
+                }
+            }
+        }
+        job.start()
+    }
+
+    @Synchronized fun cancelCurrent() {
+        if (turn?.isActive==true) invalidate()
+        turns.incrementAndGet()
         turn?.cancel()
+        speaker.stop()
+    }
+
+    private fun timeout() {
+        if (!status.working.value) invalidate()
+        val app = context.museDive
+        if (app.prefs.agreed.value && app.pairing.paired.value)
+            app.chat.add(context.getString(R.string.turn_timeout), notice = true)
+        tell(R.string.turn_timeout)
+    }
+
+    fun shutdown() {
+        cancelCurrent()
         speaker.shutdown()
     }
 
     private fun startTurn() {
+        if (status.working.value) onSteer()
+        else if (turn?.isActive == true) invalidate()
         speaker.stop()
         turn?.cancel()
         val id = turns.incrementAndGet()
-        turn = scope.launch {
+        launchTurn(id) {
             try {
                 runTurn(id)
             } finally {
                 audio.abandonAudioFocusRequest(listenFocus)
-                if (turns.get() == id) status.talk.value = TalkPhase.IDLE
             }
         }
     }
 
     private suspend fun runTurn(id: Int) {
-        status.talk.value = TalkPhase.PREPARING
+        phase(id, TalkPhase.PREPARING)
         if (!recorder.permitted()) return tell(R.string.talk_no_mic)
         val app = context.museDive
         val epoch = app.actionGate.generation
@@ -131,41 +182,103 @@ class TalkController(
         if (!valid()) return
         audio.requestAudioFocus(listenFocus)
         Tones.listen()
-        status.talk.value = TalkPhase.LISTENING
-        val note = recorder.record() ?: return tell(R.string.talk_no_mic)
+        phase(id, TalkPhase.LISTENING)
+        val listenStart=SystemClock.uptimeMillis()
+        val warmChat = app.prefs.voiceChat()
+        val preopened = java.util.concurrent.atomic.AtomicReference<VoiceTurn.Preopened?>(null)
+        val warm=scope.launch {
+            runCatching { if (valid()) prepareListening() }
+            runCatching {
+                val s = session()
+                if (valid() && s != null && s.isRegistered && warmChat != null) {
+                    val opened = VoiceTurn.preopen(s, warmChat)
+                    if (opened != null) {
+                        if (valid()) preopened.getAndSet(opened)?.close("replaced")
+                        else opened.close("turn invalidated")
+                    }
+                }
+            }
+        }
+        val note = try {
+            recorder.record()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            warm.cancel()
+            preopened.getAndSet(null)?.let { p -> scope.launch { p.close("recording cancelled") } }
+            throw e
+        } finally {
+            warm.cancel()
+        }
+        if (note == null) {
+            preopened.getAndSet(null)?.close("no mic")
+            return tell(R.string.talk_no_mic)
+        }
+        val listenEnd=SystemClock.uptimeMillis()
         audio.abandonAudioFocusRequest(listenFocus)
-        if (!note.heardSpeech) return tell(R.string.talk_nothing_heard)
-        status.talk.value = TalkPhase.SENDING
+        if (!note.heardSpeech) {
+            preopened.getAndSet(null)?.close("nothing heard")
+            return tell(R.string.talk_nothing_heard)
+        }
+        phase(id, TalkPhase.SENDING)
         app.journal.newTurn()
         val transcriptId = java.util.UUID.randomUUID().toString()
-        if (!valid()) return
+        if (!valid()) {
+            preopened.getAndSet(null)?.close("invalid before send")
+            return
+        }
 
         val live = withTimeoutOrNull(CONNECT_WAIT_MS) {
             while (session()?.isRegistered != true) delay(POLL_MS)
             session()
         }
         val node = nodeId()
-        if (live == null || node == null) return tell(R.string.talk_not_connected)
-        val chat = app.prefs.voiceChat() ?: return tell(R.string.talk_failed)
-        if (!valid()) return
+        if (live == null || node == null) {
+            preopened.getAndSet(null)?.close("not connected")
+            return tell(R.string.talk_not_connected)
+        }
+        val chat = warmChat ?: app.prefs.voiceChat() ?: run {
+            preopened.getAndSet(null)?.close("no chat")
+            return tell(R.string.talk_failed)
+        }
+        if (!valid()) {
+            preopened.getAndSet(null)?.close("invalid before run")
+            return
+        }
+        val opened = preopened.getAndSet(null)
+        val handoff = opened?.takeIf { it.session === live && it.chat == chat }
+        if (handoff == null) opened?.close("session changed")
         status.trace.tasks.submit(android.os.SystemClock.uptimeMillis())
-        val outcome = VoiceTurn(
+        val evaluation = app.evaluation.submit(null)
+        app.evaluation.voiceTiming(evaluation,listenStart,listenEnd)
+        var result = "INTERRUPTED"
+        val outcome = try { withTimeoutOrNull(TURN_LIMIT_MS) { VoiceTurn(
             session = live,
-            onHeard = { heard ->
+            milestone = { app.evaluation.milestone(evaluation,it) },
+            onHeard = heard@{ heard ->
+                if (!valid()) return@heard
+                if (valid()) app.evaluation.utterance(evaluation,heard,false)
                 if (valid()) app.chat.add(heard, mine = true, id = transcriptId)
-                if (turns.get() == id && status.talk.value == TalkPhase.SENDING) status.talk.value = TalkPhase.THINKING
+                if (turns.get() == id && status.talk.value == TalkPhase.SENDING) phase(id, TalkPhase.THINKING)
             },
-            onReply = { text ->
+            onReply = reply@{ text ->
+                if (!valid()) return@reply
+                if (valid()) app.evaluation.utterance(evaluation,text,true)
                 if (valid()) app.chat.add(text)
                 onReply(text)
-                if (turns.get() == id) status.talk.value = TalkPhase.ANSWERING
-                scope.launch { speaker.speak(text) }
+                if (turns.get() == id) phase(id, TalkPhase.ANSWERING)
+                scope.launch { speaker.speak(text) { valid() } }
             },
-        ).run(chat, node, note.pcm)
+        ).run(chat, node, note.pcm, handoff) }.also {
+            result = if (it == null) "TIMEOUT" else if (it is VoiceTurn.Outcome.Replied) "DONE" else if (it is VoiceTurn.Outcome.NoReply) "NO_REPLY" else "FAILED"
+        } } finally {
+            handoff?.close("turn finished")
+            app.evaluation.complete(evaluation,result)
+        }
+        if (!valid()) return
+        if (outcome == null || outcome is VoiceTurn.Outcome.NoReply) return timeout()
         if (outcome is VoiceTurn.Outcome.Failed) tell(R.string.talk_failed)
         // Let the last reply be heard to the end before the turn is over.
         delay(SPEECH_START_MS)
-        speaker.speaking.first { !it }
+        if (withTimeoutOrNull(60_000L) { speaker.speaking.first { !it } } == null) speaker.stop()
     }
 
     private fun tell(message: Int) {
@@ -174,6 +287,7 @@ class TalkController(
 
     private companion object {
         /** A press right after Start may come before the link is up. */
+        const val TURN_LIMIT_MS = 125_000L
         const val CONNECT_WAIT_MS = 10_000L
         const val POLL_MS = 200L
         /** Text-to-speech takes a moment to report that it started speaking. */

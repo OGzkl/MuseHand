@@ -86,7 +86,10 @@ class ScreenTreeReader(private val service: AccessibilityService, private val di
         return ScreenSnapshot(
             width = widthDp,
             height = heightDp,
-            items = ScreenItems.arrange(raw, widthDp, heightDp, full = true),
+            items = ScreenItems.arrange(raw.filterNot { it.app=="com.android.systemui" &&
+                active!="com.android.systemui" && it.windowId!=activeWindowId && !it.editable &&
+                (it.text.contains("通知：") || it.text.contains(" notification: ",ignoreCase=true)) },
+                widthDp, heightDp, full = true),
             packageName = active,
             keyboardVisible = keyboard,
             visiblePackages = packages,
@@ -123,6 +126,7 @@ class ScreenTreeReader(private val service: AccessibilityService, private val di
         list: String? = null,
         path: String = "root",
         depth: Int = 0,
+        inheritedColumn: Int? = null,
     ) {
         if (depth > 80) { budget[0] = -1; return }
         if (budget[0]-- <= 0) return
@@ -155,7 +159,10 @@ class ScreenTreeReader(private val service: AccessibilityService, private val di
                 if (it.text.isNotBlank() && box.centerY() in scope.contentTopPx..scope.contentBottomPx) {
                     scope.contentTextCount++
                 }
-                out.add(it.copy(within = parentId, row = rowIndex, listKey = list))
+                out.add(it.copy(within = parentId, row = rowIndex, listKey = list,
+                    listColumn = columnIndex ?: inheritedColumn,
+                    dialogPart = node.viewIdResourceName?.takeIf { id ->
+                        id=="android:id/alertTitle" || id=="android:id/button2" }))
             }
         }
         val parentArea = scope.area
@@ -164,7 +171,7 @@ class ScreenTreeReader(private val service: AccessibilityService, private val di
         } else parentArea
         VisibleArea.children(node, viewport, budget) { i, child, area ->
             scope.area = area
-            collect(child, scope, out, budget, resId ?: parentId, rowIndex, container, "$path/$i", depth + 1)
+            collect(child, scope, out, budget, resId ?: parentId, rowIndex, container, "$path/$i", depth + 1, if (scrollable) null else columnIndex ?: inheritedColumn)
         }
         scope.area = parentArea
     }

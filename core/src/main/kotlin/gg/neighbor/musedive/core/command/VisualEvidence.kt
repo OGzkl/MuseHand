@@ -52,7 +52,9 @@ internal object VisualEvidence {
         val visible = screen.items.filter { it.app == screen.packageName && !it.password && it.text.isNotBlank() }
             .sortedWith(compareBy<ScreenItem> { it.top }.thenBy { it.left }).take(80)
         if (mode == "chat") {
-            for (node in visible) add(buildJsonObject {
+            for ((i, node) in visible.withIndex()) add(buildJsonObject {
+                put("order", i)
+                node.row?.let { put("row", it) }
                 put("text", node.text.take(120))
                 put("side", when {
                     node.centerX < screen.width * .25 -> "left"
@@ -67,6 +69,9 @@ internal object VisualEvidence {
             for ((key, members) in cards) add(buildJsonObject {
                 put("row", key.second)
                 key.third?.let { put("column", it) }
+                members.firstOrNull { !it.clickable && !it.editable }?.let { put("title", it.text.take(80)) }
+                val controls = members.filter { it.clickable && it.enabled && !it.editable }
+                if (controls.isNotEmpty()) put("actions", JsonArray(controls.map { JsonPrimitive(it.text.take(80)) }))
                 put("labels", JsonArray(members.map { JsonPrimitive(it.text.take(120)) }))
             })
         }

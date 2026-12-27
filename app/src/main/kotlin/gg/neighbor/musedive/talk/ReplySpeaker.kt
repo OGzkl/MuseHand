@@ -38,8 +38,8 @@ class ReplySpeaker(private val context: Context) {
         })
     }
 
-    suspend fun speak(reply: String) {
-        if (!ready.await()) return
+    suspend fun speak(reply: String, valid: () -> Boolean = { true }) {
+        if (!ready.await() || !valid()) return
         val text = FinishNotice.speakable(reply).trim()
         if (text.isEmpty()) return
         if (pending.getAndIncrement() == 0) {

@@ -9,4 +9,6 @@ interface IShizukuScreenService {
     boolean injectSwipe(float fromXPx, float fromYPx, float toXPx, float toYPx, int durationMs, int dwellMs) = 5;
     boolean setTaskBoost(boolean enabled, IBinder owner) = 7;
     boolean recoverAccessibility(String componentName) = 8;
+    String swipeReport(float x, float y, float endX, float endY, int durationMs, int dwellMs) = 10;
+    boolean setScaledBoost(boolean enabled, IBinder owner, String scale) = 9;
 }

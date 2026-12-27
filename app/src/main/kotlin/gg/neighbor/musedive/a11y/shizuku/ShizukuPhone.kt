@@ -36,6 +36,8 @@ class ShizukuPhone(
     private val prefs get() = (appContext as MuseDiveApp).prefs
     private val display = DisplayInfo(appContext)
 
+    override val animationsDisabled: Boolean get() = ShizukuBridge.animationsZeroActive
+
     override fun readiness(): Readiness {
         val base = fallback.readiness()
         return base.copy(shizukuActive = ShizukuBridge.isActive(prefs))
@@ -51,6 +53,7 @@ class ShizukuPhone(
             return local
         }
         val remote = ShizukuBridge.service(appContext, prefs) ?: return local
+        if(!fallback.diagnostics.usable("tree",android.os.SystemClock.uptimeMillis())) return local
         val shizuku = withContext(Dispatchers.Default) {
             runCatching {
                 val px = display.sizePx()
@@ -59,6 +62,7 @@ class ShizukuPhone(
                 parseSnapshot(raw, px.x / density.toDouble(), px.y / density.toDouble())
             }.getOrNull()
         }
+        fallback.diagnostics.outcome("tree",shizuku!=null,android.os.SystemClock.uptimeMillis())
         return when {
             shizuku == null -> local
             local == null -> shizuku
@@ -80,8 +84,9 @@ class ShizukuPhone(
                 target.windowId != windowId() || !target.enabled || target.password) return null
         }
         val remote = ShizukuBridge.service(appContext, prefs) ?: return if (target == null) fallback.tap(x, y, kind, null) else null
-        val xPx = display.toPx(x)
-        val yPx = display.toPx(y)
+        val (tx, ty) = jitterInBounds(x, y, target)
+        val xPx = display.toPx(tx)
+        val yPx = display.toPx(ty)
         val app = appContext.museDive
         val epoch = app.actionGate.generation
         val service = PilotAccessibilityService.current
@@ -115,36 +120,65 @@ class ShizukuPhone(
     }
 
     override suspend fun swipe(fromX: Double, fromY: Double, toX: Double, toY: Double, durationMs: Long, fling: Boolean): Boolean {
-        val remote = ShizukuBridge.service(appContext, prefs) ?: return fallback.swipe(fromX, fromY, toX, toY, durationMs, fling)
-        val dwell = if (fling) 0L else SWIPE_DWELL_MS
-        val x = display.toPx(fromX)
-        val y = display.toPx(fromY)
-        val endX = display.toPx(toX)
-        val endY = display.toPx(toY)
-        val app = appContext.museDive
-        val epoch = app.actionGate.generation
-        val service = PilotAccessibilityService.current
-        val allowed = withContext(Dispatchers.Main.immediate) {
-            if (service?.companionFace?.makeRoom(x, y, endX, endY) == false ||
-                app.prefs.policy.value.paused || epoch != app.actionGate.generation) {
-                false
-            } else {
-                service?.cursor?.swipe(x, y, endX, endY, durationMs + dwell)
-                true
-            }
+        val d=fallback.diagnostics
+        val app=appContext.museDive
+        val epoch=app.actionGate.generation
+        val window=windowId()
+        val pkg=activePackage()
+        val touch=touchEpoch()
+        val orientation=rotation()
+        fun valid()=window>=0 && window==windowId() && pkg!=null && pkg==activePackage() &&
+            epoch==app.actionGate.generation && touch==touchEpoch() && rotation()==orientation &&
+            !app.prefs.policy.value.paused && !app.prefs.policy.value.blocksAny(visiblePackages())
+        suspend fun local(reason:String):Boolean {
+            d.mark("fallback_reason",reason)
+            if (!valid()) { d.mark("stage","context_changed"); return false }
+            d.mark("backend_actual","accessibility")
+            val ok=fallback.swipe(fromX,fromY,toX,toY,durationMs,fling)
+            d.outcome("gesture",ok,android.os.SystemClock.uptimeMillis())
+            d.mark("stage",if(ok) "completed" else "rejected_or_cancelled")
+            return ok
         }
-        if (!allowed) return false
-        val injected = withContext(Dispatchers.Default) {
+        val remote=ShizukuBridge.service(appContext,prefs) ?: return local("backend_unavailable")
+        d.mark("backend_selected","shizuku")
+        if (!d.usable("injection",android.os.SystemClock.uptimeMillis())) return local("cooldown")
+        val x=display.toPx(fromX)
+        val y=display.toPx(fromY)
+        val endX=display.toPx(toX)
+        val endY=display.toPx(toY)
+        val service=PilotAccessibilityService.current
+        val dwell=if (fling) 0L else SWIPE_DWELL_MS
+        val started=android.os.SystemClock.uptimeMillis()
+        val allowed=withContext(Dispatchers.Main.immediate) {
+            service?.companionFace?.makeRoom(x,y,endX,endY)!=false
+        }
+        d.mark("overlay_clear_ms",android.os.SystemClock.uptimeMillis()-started)
+        if (!allowed || !valid()) { d.mark("stage",if (!allowed) "overlay_blocked" else "context_changed"); return false }
+        d.mark("backend_actual","shizuku")
+        val report=withContext(Dispatchers.Default) {
             service?.expectGesture()
-            runCatching { remote.injectSwipe(x, y, endX, endY, durationMs.toInt(), dwell.toInt()) }.getOrDefault(false)
+            runCatching { remote.swipeReport(x,y,endX,endY,durationMs.toInt(),dwell.toInt()) }
+                .getOrNull() ?: "binder_unknown:0"
         }
-        return injected
+        val stage=report.substringBefore(':')
+        val moves=report.substringAfter(':').toIntOrNull() ?: 0
+        val preflight=stage=="connection_failed" || stage=="permission_disabled"
+        d.mark("automation_connected",!preflight && stage!="binder_unknown")
+        d.mark("stage",stage)
+        d.mark("move_count",moves)
+        d.mark("touch_changed",touch!=touchEpoch())
+        d.outcome("injection",stage=="success",android.os.SystemClock.uptimeMillis())
+        if (preflight) {
+            service?.expectedGestureStarts=0
+            return local(stage)
+        }
+        return stage=="success"
     }
 
     override suspend fun screenshot(request: ShotRequest): Screenshot {
         // Keep local vision/OCR on the native HardwareBuffer path; accelerate pure frame capture via Shell (no 333 ms cap).
         val remote = if (request.vision == null && request.crop == null) ShizukuBridge.service(appContext, prefs) else null
-        if (remote == null) return fallback.screenshot(request)
+        if (remote == null || !fallback.diagnostics.usable("capture",android.os.SystemClock.uptimeMillis())) return fallback.screenshot(request)
         if (!request.valid()) return Screenshot.Unavailable("screen_changed")
         val service = PilotAccessibilityService.current
         val fast = runCatching {
@@ -164,6 +198,7 @@ class ShizukuPhone(
             }
             if (service != null) service.edgeLight.withoutGlow { capture() } else capture()
         }.getOrNull()
+        fallback.diagnostics.outcome("capture",fast!=null,android.os.SystemClock.uptimeMillis())
         return fast ?: fallback.screenshot(request)
     }
 
@@ -227,6 +262,21 @@ class ShizukuPhone(
             visualFallbackSuggested = !protected && visualFallback,
             visualRegion = obj.optString("visualRegion").takeIf { it.isNotBlank() },
         )
+    }
+
+    private fun jitterInBounds(x: Double, y: Double, target: ScreenItem?): Pair<Double, Double> {
+        if (target == null) return x to y
+        val w = target.right - target.left
+        val h = target.bottom - target.top
+        if (w < 16.0 || h < 16.0) return x to y
+        val maxDx = minOf(1.5, w * 0.15)
+        val maxDy = minOf(1.5, h * 0.15)
+        val seed = android.os.SystemClock.uptimeMillis()
+        val ox = (((seed % 7L) - 3L) / 3.0) * maxDx
+        val oy = ((((seed / 7L) % 7L) - 3L) / 3.0) * maxDy
+        val nx = (x + ox).coerceIn(target.left + 2.0, target.right - 2.0)
+        val ny = (y + oy).coerceIn(target.top + 2.0, target.bottom - 2.0)
+        return nx to ny
     }
 
     private companion object {

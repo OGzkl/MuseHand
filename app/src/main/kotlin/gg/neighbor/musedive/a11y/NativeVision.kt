@@ -46,7 +46,7 @@ internal class NativeVision(private val context: Context) {
         return forecastHot
     }
 
-    private fun constrained(): Boolean {
+    internal fun constrained(): Boolean {
         val power = context.getSystemService(PowerManager::class.java)
         val manager = context.getSystemService(ActivityManager::class.java)
         val memory = ActivityManager.MemoryInfo()

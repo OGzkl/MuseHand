@@ -55,18 +55,25 @@ internal class EdgeLight(private val service: PilotAccessibilityService) {
         }
     }
 
-    /** Hide by alpha, without changing the active window or rebuilding the overlay during capture. */
+    /** Hide all MuseDive overlays by alpha without changing active windows or rebuilding overlays during full-display capture. */
     suspend fun <T> withoutGlow(block: suspend () -> T): T = withContext(Dispatchers.Main.immediate) {
         suppressed++
         try {
+            var anyVisible = false
             view?.let { band ->
-                val visible = band.alpha > 0f && !band.isVisuallyGone()
+                if (band.alpha > 0f && !band.isVisuallyGone()) anyVisible = true
                 band.alpha = 0f
-                if (visible) awaitFrames(2)
             }
+            if (service.cursor.setCaptureHidden(true)) anyVisible = true
+            if (service.companionFace?.setCaptureHidden(true) == true) anyVisible = true
+            if (anyVisible) awaitFrames(2)
             block()
         } finally {
-            if (--suppressed == 0) view?.alpha = 1f
+            if (--suppressed == 0) {
+                view?.alpha = 1f
+                service.cursor.setCaptureHidden(false)
+                service.companionFace?.setCaptureHidden(false)
+            }
         }
     }
 

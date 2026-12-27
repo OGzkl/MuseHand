@@ -1,6 +1,10 @@
 # MuseHand for Android
 
-**CN.13.0 · versionCode 145** · [Changelog](CHANGELOG.md)
+**CN.14.0 · versionCode 146** · [Changelog](CHANGELOG.md)
+
+**Upgrade notice**  CN.14.0 uses the CN.12.4 release key again. CN.12.4 release builds can update directly. If using CN.13.0 or a debug build, export your records and confirm you can pair again before uninstalling. Uninstalling deletes local data and pairing information.
+
+This release adds continuous page observation, multi-screen list collection and confirmation prompts for sensitive actions. Enable optional session recording and export in Details.
 
 Tap the red-badged avatar to stop and pause control. Resume from Home or Quick Settings. During a task, the accessibility service requests key filtering to detect two Volume Down presses within 450 ms. Key events are not stored or consumed. System volume may change.
 

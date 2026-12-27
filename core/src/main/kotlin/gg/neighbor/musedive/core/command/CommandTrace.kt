@@ -14,12 +14,16 @@ import kotlinx.coroutines.flow.update
  */
 class CommandTrace(private val keep: Int = 30) {
     val tasks = TaskMetrics()
+    var observer: ((Entry) -> Unit)? = null
     data class Entry(val command: String, val ok: Boolean, val code: String, val durationMs: Long, val atMs: Long,
         val queueMs: Long = 0, val readMs: Long = 0, val settleMs: Long = 0, val imageMs: Long = 0, val uploadMs: Long = 0,
         val steps: List<Long> = emptyList(), val captures: Int = 0, val encodes: Int = 0, val imageBytes: Int = 0,
         val source: String = "", val observations: Int = 0, val handoffs: Int = 0,
         val reused: Boolean = false, val recognitionMs: Long = 0, val recovered: Boolean = false,
-        val visionMs: Long = 0, val screenReads: Int = 0, val unverified: Boolean = false)
+        val visionMs: Long = 0, val screenReads: Int = 0, val unverified: Boolean = false,
+        val observationBytes: Int = 0, val observationFormat: String = "", val effect: String = "",
+        val loopWarning: Boolean = false, val goalVerified: Boolean = false,
+        val optimization: Map<String, String> = emptyMap())
 
     data class Summary(
         val count: Int,
@@ -35,6 +39,7 @@ class CommandTrace(private val keep: Int = 30) {
 
     fun note(entry: Entry) {
         tasks.note(entry)
+        observer?.invoke(entry)
         _entries.update { (listOf(entry) + it).take(keep) }
     }
 

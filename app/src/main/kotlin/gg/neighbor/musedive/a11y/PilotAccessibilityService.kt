@@ -23,6 +23,7 @@ import gg.neighbor.musedive.core.command.ScreenSafety
  * MuseDive's hands and eyes on Android. It watches for payment windows, times the settle wait and handles gestures; reading and acting happen in [AccessibilityPhone] when a Muse command asks for it.
  */
 class PilotAccessibilityService : AccessibilityService() {
+    @Volatile internal var lastScroll: gg.neighbor.musedive.core.command.ScrollEvidence? = null
     internal val messages = TransientMessages()
 
     private fun captureHint(event: AccessibilityEvent, pkg: String, toast: Boolean) {
@@ -62,12 +63,16 @@ class PilotAccessibilityService : AccessibilityService() {
 
     // Suppress only predicted synthetic starts. Physical outside-downs use the overlay independently.
     @Volatile internal var expectedGestureStarts = 0
+    @Volatile private var gestureStart = 0L
     @Volatile internal var gestureDeadline = 0L
     internal fun expectGesture(count: Int = 1) {
-        gestureDeadline = SystemClock.uptimeMillis() + if (count > 1) 300 else 120
+        gestureStart = SystemClock.uptimeMillis()
+        gestureDeadline = gestureStart + if (count > 1) 300 else 120
         expectedGestureStarts = count
     }
     internal fun externalTouch() {
+        expectedGestureStarts = 0
+        messages.clear()
         touchEpoch++
         if (museDive.status.working.value && !museDive.prefs.policy.value.paused) {
             MuseLinkService.instance?.ownerTouched()
@@ -81,6 +86,7 @@ class PilotAccessibilityService : AccessibilityService() {
         private set
     val cursor = MuseCursor(this)
     internal val edgeLight by lazy { EdgeLight(this) }
+    internal val actionGuard by lazy { ActionGuardOverlay(this) }
     internal var companionFace: MuseCompanion? = null
         private set
     internal val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
@@ -162,13 +168,21 @@ class PilotAccessibilityService : AccessibilityService() {
     }
 
     private var previousKeyboardMode: Int? = null
+    @Volatile internal var keyboardHidden: Boolean = false
+        private set
 
     internal fun suppressKeyboard(hide: Boolean) {
         val controller = softKeyboardController
         if (hide && previousKeyboardMode == null) {
             val old = controller.showMode
-            if (old != SHOW_MODE_HIDDEN && controller.setShowMode(SHOW_MODE_HIDDEN)) previousKeyboardMode = old
+            if (old == SHOW_MODE_HIDDEN) {
+                keyboardHidden = true
+            } else if (controller.setShowMode(SHOW_MODE_HIDDEN)) {
+                previousKeyboardMode = old
+                keyboardHidden = true
+            }
         } else if (!hide) {
+            keyboardHidden = false
             val old = previousKeyboardMode ?: return
             if (controller.showMode != SHOW_MODE_HIDDEN || controller.setShowMode(old)) previousKeyboardMode = null
         }
@@ -176,11 +190,13 @@ class PilotAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        android.util.Log.i("MuseLifecycle","access_connected")
         PaymentStop.dismiss(this)
         windowState = null
         current = this
         stoppedByPayment = false
         connected.value = true
+        museDive.evaluation.lifecycle("access_connected")
         companionFace?.stop()
         companionFace = MuseCompanion(this).also { it.start() }
         lastEventMs = SystemClock.uptimeMillis()
@@ -215,8 +231,13 @@ class PilotAccessibilityService : AccessibilityService() {
         if (pkg != null) eventCounts.computeIfAbsent(pkg) { AtomicLong(0L) }.incrementAndGet()
         val isSystemUi = pkg == SYSTEM_UI_PACKAGE
         if (isSystemUi) systemUiEvents.incrementAndGet()
+        if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && pkg != null) {
+            lastScroll = gg.neighbor.musedive.core.command.ScrollEvidence(pkg, event.windowId,
+                event.eventTime, event.scrollY, event.maxScrollY)
+        }
         if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
-            if (expectedGestureStarts > 0 && SystemClock.uptimeMillis() <= gestureDeadline) expectedGestureStarts--
+            if (actionGuard.active) { /* owner interacting with the yellow-tier confirmation overlay */ }
+            else if (expectedGestureStarts > 0 && event.eventTime in gestureStart..gestureDeadline && SystemClock.uptimeMillis() <= gestureDeadline) expectedGestureStarts--
             else externalTouch()
         }
         if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
@@ -251,6 +272,7 @@ class PilotAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        actionGuard.dismiss()
         edgeLight.clear()
         cursor.clear()
     }
@@ -269,14 +291,17 @@ class PilotAccessibilityService : AccessibilityService() {
         messages.clear()
         runCatching { suppressKeyboard(false) }
         windowState = null
+        actionGuard.dismiss()
         edgeLight.clear()
         companionFace?.stop()
         companionFace = null
         cursor.clear()
         if (current === this) {
+            android.util.Log.i("MuseLifecycle","access_detached payment=$stoppedByPayment")
             MuseLinkService.instance?.interruptTask(TaskEnd.ACCESS)
             current = null
             connected.value = false
+            museDive.evaluation.lifecycle("access_detached")
         }
     }
 

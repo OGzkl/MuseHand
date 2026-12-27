@@ -19,12 +19,28 @@ internal fun interface AppFunctionDiscovery {
 
 /** Launcher apps (visible through the manifest's `<queries>`, without QUERY_ALL_PACKAGES) and the Home app. */
 class AppLauncher(private val context: Context) {
+    fun functionAccess():String = when {
+        Build.VERSION.SDK_INT<36 -> "unsupported"
+        context.getSystemService("app_function")==null -> "unavailable"
+        context.checkSelfPermission("android.permission.EXECUTE_APP_FUNCTIONS")!=PackageManager.PERMISSION_GRANTED -> "no_permission"
+        else -> "discovery_only"
+    }
+
     fun apps(): List<LauncherApp> {
+        val now = android.os.SystemClock.uptimeMillis()
+        cachedApps?.takeIf { now - cachedAppsAt in 0..APPS_CACHE_TTL_MS }?.let { return it }
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(intent, 0)
+        val fresh = pm.queryIntentActivities(intent, 0)
             .map { LauncherApp(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
             .distinctBy { it.packageName to it.label }
+        cachedApps = fresh
+        cachedAppsAt = now
+        return fresh
+    }
+
+    fun warmApps() {
+        runCatching { apps() }
     }
 
     /** Started from the accessibility service, which may open activities from the background. */
@@ -47,6 +63,8 @@ class AppLauncher(private val context: Context) {
             SystemPage.APPS -> Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS
             SystemPage.ACCESSIBILITY -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             SystemPage.BATTERY -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            SystemPage.LANGUAGE -> Settings.ACTION_LOCALE_SETTINGS
+            SystemPage.SYNC -> Settings.ACTION_SYNC_SETTINGS
             SystemPage.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS
             } else {
@@ -89,5 +107,11 @@ class AppLauncher(private val context: Context) {
         // With no default chosen the resolver itself answers; then every Home app counts.
         val all = pm.queryIntentActivities(intent, 0).map { it.activityInfo.packageName }.toSet()
         return if (default == null || default == "android") all else setOf(default)
+    }
+
+    companion object {
+        private const val APPS_CACHE_TTL_MS = 30_000L
+        @Volatile private var cachedApps: List<LauncherApp>? = null
+        @Volatile private var cachedAppsAt: Long = 0L
     }
 }

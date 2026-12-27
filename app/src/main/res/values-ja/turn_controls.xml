@@ -1,0 +1,5 @@
+<resources>
+    <string name="cancel_turn">取消</string>
+    <string name="wait_owner">手動操作を待っています</string>
+    <string name="turn_timeout">応答待ちがタイムアウトしました。再試行の前に結果を確認してください。</string>
+</resources>

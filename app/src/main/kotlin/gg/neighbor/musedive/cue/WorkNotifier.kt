@@ -42,6 +42,8 @@ class WorkNotifier(private val context: Context) : CommandListener {
         atWork++
         val began = cue.begin(now()) == WorkCue.Event.Began
         if (began) {
+            lastNotice=null
+            noticeAt=0L
             failure = null
             gg.neighbor.musedive.a11y.PilotAccessibilityService.current?.messages?.clear()
             status.trace.tasks.begin(SystemClock.uptimeMillis())
@@ -54,8 +56,17 @@ class WorkNotifier(private val context: Context) : CommandListener {
         }
     }
 
+    private var lastNotice: Triple<String, Int, Int>? = null
+    private var noticeAt = 0L
+
     override fun progress(command: String, index: Int, total: Int): Unit = synchronized(lock) {
+        if (total > 0) context.museDive.evaluation.step(command, index, total)
         if (cue.isWorking && WorkCue.isJob(command) && canNotify()) {
+            val key = Triple(command, index, total)
+            val now = SystemClock.uptimeMillis()
+            if (lastNotice == key && now - noticeAt < 750) return@synchronized
+            lastNotice = key
+            noticeAt = now
             manager.notify(Notifications.ID_WORK, Notifications.working(context, command, index, total))
         }
     }
@@ -76,6 +87,7 @@ class WorkNotifier(private val context: Context) : CommandListener {
             status.trace.tasks.finish(SystemClock.uptimeMillis(), failure == null && result.ok)
             journal.finish(failure ?: if (result.ok) TaskEnd.DONE else TaskEnd.FAILED)
             status.working.value = false
+            lastNotice = null
             manager.cancel(Notifications.ID_WORK)
             if (failure == null) result else WorkCue.Event.Finished(false, null)
         }
@@ -105,6 +117,7 @@ class WorkNotifier(private val context: Context) : CommandListener {
         atWork = 0
         cue = WorkCue()
         status.working.value = false
+        lastNotice = null
         manager.cancel(Notifications.ID_WORK)
     }
 

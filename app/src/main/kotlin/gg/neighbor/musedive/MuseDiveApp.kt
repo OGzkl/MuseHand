@@ -19,14 +19,21 @@ class MuseDiveApp : Application() {
     internal val journal by lazy { gg.neighbor.musedive.cue.TaskJournal(this) }
     internal val chat by lazy { RecentChat(this, pairing::chatKey) }
     val status = AppStatus()
+    internal fun preparationMode() = if (evaluation.running.value && !evaluation.automatic.value)
+        evaluation.mode.value else prefs.dailyPrep.value
+    internal val evaluation by lazy { Evaluation(this) }
     internal val motion by lazy { gg.neighbor.musedive.link.Motion(this) }
     val actionGate = gg.neighbor.musedive.core.command.CommandGate()
 
     override fun onCreate() {
         super.onCreate()
+        android.util.Log.i("MuseLifecycle","process_start pid=${android.os.Process.myPid()}")
         Notifications.createChannels(this)
         val userManager = getSystemService(android.os.UserManager::class.java)
         if (userManager == null || userManager.isUserUnlocked) {
+            evaluation.restoreAutomatic()
+            status.trace.observer = evaluation::record
+            status.trace.tasks.onFinish = evaluation::summary
             gg.neighbor.musedive.a11y.shizuku.ShizukuBridge.init(this, prefs)
         }
     }

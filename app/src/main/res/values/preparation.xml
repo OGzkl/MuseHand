@@ -1,0 +1,9 @@
+<resources>
+    <string name="daily_acceleration">Daily preparation · independent of recording</string>
+    <string name="prep_compat">Compatible</string>
+    <string name="prep_standard">Standard</string>
+    <string name="prep_smart">Adaptive</string>
+    <string name="prep_high">Performance</string>
+    <string name="defer_updates">Defer supported update and rating prompts during tasks</string>
+    <string name="remember_navigation">Remember verified Settings navigation hints for 7 days (turn off to clear)</string>
+</resources>

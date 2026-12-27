@@ -2,7 +2,11 @@
 
 [English](README.en.md) · [日本語](README.ja.md) · [指令参考](docs/API-REFERENCE.md) · [项目结构](docs/STRUCTURE.md)
 
-**CN.13.0**（`0.1.2-cn.13.0`，版本号 145） · [更新日志](CHANGELOG.md)
+**CN.14.0**（`0.1.2-cn.14.0`，版本号 146） · [更新日志](CHANGELOG.md)
+
+**升级提醒**　CN.14.0 恢复使用 CN.12.4 正式签名。CN.12.4 正式版可直接覆盖。CN.13.0 和调试版用户请先导出所需记录、确认可以重新配对，再卸载重装。卸载将清除本地数据和配对信息。
+
+新增连续页面感知、跨屏列表采集和高风险操作确认。可在详情页开启按会话记录和导出。[评估与压测说明](docs/evaluation.md)
 
 MuseHand 是基于 MuseDive 开发的 Android 中文版。它把你的手机连接到 Muse，让 Muse 在你授权后读取当前界面、点击控件、滑动页面、输入文字和打开应用。手机端通过 Android 无障碍服务执行操作，无需 ESP32。
 

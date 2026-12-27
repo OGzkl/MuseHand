@@ -1,0 +1,5 @@
+<resources>
+    <string name="cancel_turn">取消</string>
+    <string name="wait_owner">等待你接管手机</string>
+    <string name="turn_timeout">等待回复超时，请先核对操作结果再重试。</string>
+</resources>

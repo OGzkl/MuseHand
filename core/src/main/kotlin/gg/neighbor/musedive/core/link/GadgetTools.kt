@@ -33,12 +33,17 @@ object GadgetTools {
         tool("phone.screen",
             "Read screen dp size and accessibility texts (centre x,y and size w,h). Prefer format=dsl for short refs; request images only when visual layout is needed.", 30000,
             optional = {
+                param("layout", "string", "Optional cards for grouped titles/actions or chat for order and alignment (not identity).")
                 param("format", "string", "dsl for screen_dsl with @refs, json (default) for texts, detailed or delta.")
                 param("compact", "boolean", "Collapse list rows and shorten IDs (recommended for lower tokens).")
                 param("detailed", "boolean", "Add roles, list positions and single-use handles.")
-                param("since_observation_id", "string", "Return compact text_delta relative to the previous observation.")
+                param("since_observation_id", "string", "Previous observation for text_delta or dsl_delta (format=dsl). Full if unavailable.")
                 param("prefer", "string", "Prioritize texts containing this keyword on long screens.")
                 param("ocr", "boolean", "Run local Chinese OCR on non-sensitive sparse screens (no image transfer).")
+                param("auto_route", "boolean", "Allow tree, local icons, OCR or inline image for an empty tree. No VM upload.")
+                param("auto_roi", "boolean", "Crop changed tree bounds on consecutive image requests.")
+                param("navigation", "boolean", "Return session page key or next verified ID.")
+                param("destination", "string", "Target page_key for navigation.")
                 param("include_image", "boolean", "Attach inline JPEG (visual tasks only).")
                 param("upload", "boolean", "Upload JPEG to $SCREEN_UPLOAD_PATH.")
             })
@@ -54,6 +59,9 @@ object GadgetTools {
                 param("frame_id", "string", "Latest JPEG frame_id for visual taps with image_x/image_y.")
                 param("image_x", "number", "Horizontal pixel in the original JPEG.")
                 param("image_y", "number", "Vertical pixel in the original JPEG.")
+                param("desired_checked", "boolean", "Only toggle a uniquely observed switch if different.")
+                param("dismiss_popup", "boolean", "Explicitly defer supported update or rating dialog.")
+                param("navigation", "boolean", "Learn verified resource_id transitions with expect_text.")
                 param("double", "boolean", "Double-tap (default false).")
                 param("long_press_ms", "integer", "Long-press duration in ms (100..2000).")
                 param("wait_s", "number", "Fixed delay in seconds (0.1-5); omit to auto-settle.")
@@ -68,6 +76,7 @@ object GadgetTools {
                 param("index", "number", "Zero-based exact label match (requires observation_id).")
                 param("observation_id", "string", "Latest observation_id (required for dp or index).")
                 param("enter", "boolean", "Press Enter/Return after typing (default false).")
+                param("skip_duplicate", "boolean", "Skip identical replace without Enter.")
                 param("clear", "boolean", "Replace existing text instead of appending (default false).")
                 param("method", "string", "auto (default), set_text, paste or ime (Android 13+).")
             })
@@ -75,20 +84,21 @@ object GadgetTools {
             required = { param("key", "string", "Key name or modifier combo.") })
         tool("phone.swipe", "Swipe by direction (down/up/left/right) or dp coordinates.$RESULT", 30000,
             optional = {
-                param("direction", "string", "down, up, left or right.")
+                param("direction", "string", "List direction: down reveals later rows (finger up), up reveals earlier rows; left or right.")
                 param("from_x", "number", "Start x in dp.")
                 param("from_y", "number", "Start y in dp.")
                 param("to_x", "number", "End x in dp.")
                 param("to_y", "number", "End y in dp.")
                 param("fling", "boolean", "Keep inertial fling (default false).")
+                param("duration_ms", "integer", "Optional 90..1500 ms, overrides speed.")
                 param("speed", "integer", "Gesture speed 1..40 (default 12).")
             })
-        tool("phone.open", "Open an installed app by label/package, or jump directly to a Settings sub-page via page.$RESULT", 45000,
+        tool("phone.open", "Settings: use page first, e.g. page=wifi or page=display. Check returned title before further action. Only use name for installed apps.$RESULT", 45000,
             optional = {
                 param("name", "string", "Launcher name or package. Use name, page OR uri+package.")
                 param("package", "string", "Exact installed target package for uri.")
-                param("uri", "string", "Allowlist: https://www.zhihu.com/hot, https://www.bilibili.com/v/popular/all, https://www.youtube.com/feed/subscriptions, https://play.google.com/store/apps, geo:lat,lon (Baidu/Google Maps), mailto: (empty Gmail draft). Check via and verify destination.")
-                param("page", "string", "Direct Settings sub-page: wifi, bluetooth, display, storage, sound, location, date, apps, accessibility, battery, notifications.")
+                param("uri", "string", "Allowlist: https://www.zhihu.com/hot, https://www.bilibili.com/v/popular/all, https://www.youtube.com/feed/subscriptions, https://play.google.com/store/apps, https://play.google.com/store/games, geo:lat,lon (Baidu/Google Maps), mailto: (empty Gmail draft). Check via and verify destination.")
+                param("page", "string", "Direct Settings sub-page: wifi, bluetooth, display, storage, sound, location, date, apps, accessibility, battery, notifications, language, sync.")
             })
         tool("phone.home", "Go to the Home screen.$RESULT", 30000)
         tool("phone.back", "Press the system Back button.$RESULT", 20000)
@@ -106,10 +116,30 @@ object GadgetTools {
                 param("visual_stable", "boolean", "Wait until screen pixels stabilize.")
                 param("timeout_ms", "integer", "Timeout in ms (500..15000).")
             })
-        tool("phone.read_list", "Scroll and read a Settings list.", 30000,
+        tool("phone.read_list", "Find a row using stop_text. Prefer package=com.android.settings for Settings or exact foreground package for cards. Reuse returned rows.", 30000,
             optional = {
-                param("max_scrolls", "integer", "Maximum scroll steps (0..20).")
+                param("package", "string", "Foreground package for bounded collection. Omit for legacy Settings.")
+                param("container", "string", "Exact list path.")
+                param("direction", "string", "up, down or auto (reverse once at list boundary when searching).")
+                param("item_key", "string", "Locate collected card and reobserve before action.")
+                param("max_items", "integer", "Card limit 1..160.")
+                param("timeout_ms", "integer", "Collection budget 500..20000 ms.")
+                param("max_scrolls", "integer", "Maximum scroll steps 0..3 (0..12 with package).")
                 param("stop_text", "string", "Stop early when this text appears.")
+            })
+        tool("phone.highlight", "Read-only Guide Mode: draw a click-through ring and optional hint on screen so the owner can tap sensitive or protected steps manually.", 15000,
+            optional = {
+                param("ref", "string", "Single-use @N from screen_dsl (include observation_id).")
+                param("observation_id", "string", "Observation ID for ref.")
+                param("label", "string", "Exact visible text label to highlight.")
+                param("resource_id", "string", "Resource ID to highlight.")
+                param("x", "number", "Target dp x coordinate.")
+                param("y", "number", "Target dp y coordinate.")
+                param("frame_id", "string", "Visual frame ID for image_x/image_y.")
+                param("image_x", "number", "Target JPEG pixel x.")
+                param("image_y", "number", "Target JPEG pixel y.")
+                param("hint", "string", "Short user guidance text (max 48 chars).")
+                param("duration_ms", "integer", "Highlight duration in ms (1000..15000, default 5000).")
             })
         tool("device.health", "Check readiness, permissions, screen size and latency metrics.", 15000)
         tool("device.guide", "Read concise instructions for operating this Android phone.", 15000)
@@ -133,8 +163,15 @@ object GadgetTools {
             put("optional", buildJsonObject {
                 optional()
                 if (name == "phone.run") param("resume_from", "string", "Previous operation ID to resume trailing WAIT/SEE checks.")
+                if (name in expectCapable || name in setOf("phone.run", "phone.home"))
+                    param("format", "string", "Optional dsl for action screen; default json texts.")
+                if (name == "phone.screen" || name in expectCapable || name in setOf("phone.run", "phone.home")) {
+                    param("row_limit", "integer", "DSL priority rows, 1..300. Truncation disables delta.")
+                    if (name != "phone.screen") param("since_observation_id", "string", "Optional previous DSL base with format=dsl.")
+                }
                 if (name in mutations) param("operation_id", "string", "Unique ID per intended write (reuse only on identical retry).")
                 if (name in expectCapable) {
+                    param("receipt", "string", "auto returns short verified receipt on assertion success.")
                     param("expect_text", "string", "Wait until this exact label appears after the action; returns expect_matched.")
                     param("expect_gone", "string", "Wait until this exact label disappears; returns expect_matched.")
                     param("expect_package", "string", "Wait until active package matches; returns expect_matched.")

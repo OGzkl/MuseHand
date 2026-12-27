@@ -36,8 +36,13 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
     private val boostLock = Any()
     private var thread: HandlerThread? = null
     private var automation: UiAutomation? = null
-    @Volatile private var injectSupported = true
+    @Volatile private var retryInjectionAfter=0L
+    private var injectSupported:Boolean
+        get()=SystemClock.uptimeMillis()>=retryInjectionAfter
+        set(value) { retryInjectionAfter=if(value) 0L else SystemClock.uptimeMillis()+30000 }
     private var savedAnimScales: Triple<String, String, String>? = null
+    private var savedWmScales: FloatArray? = null
+    private var wmService: Any? = null
 
     override fun ping(): Boolean = true
 
@@ -73,45 +78,66 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         }.getOrDefault(false)
     }
 
-    override fun injectSwipe(fromXPx: Float, fromYPx: Float, toXPx: Float, toYPx: Float, durationMs: Int, dwellMs: Int): Boolean {
-        if (!injectSupported) return false
-        val ui = ensureConnected() ?: return false
-        val moveMs = durationMs.coerceIn(16, 3_000).toLong()
-        val dwell = dwellMs.coerceIn(0, 200).toLong()
-        val steps = (moveMs / 8L).toInt().coerceIn(2, 120)
-        return runCatching {
-            val downTime = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, fromXPx, fromYPx, 0).apply {
-                source = InputDevice.SOURCE_TOUCHSCREEN
-            }
-            val downOk = try { ui.injectInputEvent(down, true) } finally { down.recycle() }
-            if (!downOk) return@runCatching false
+    override fun injectSwipe(fromXPx:Float, fromYPx:Float, toXPx:Float, toYPx:Float, durationMs:Int, dwellMs:Int) =
+        swipeReport(fromXPx,fromYPx,toXPx,toYPx,durationMs,dwellMs).startsWith("success:")
+
+    @Synchronized
+    override fun swipeReport(x:Float,y:Float,endX:Float,endY:Float,durationMs:Int,dwellMs:Int):String {
+        if (!injectSupported) return "permission_disabled:0"
+        val ui=ensureConnected() ?: return "connection_failed:0"
+        val duration=durationMs.coerceIn(16,3000).toLong()
+        val steps=(duration/8).toInt().coerceIn(2,120)
+        val start=SystemClock.uptimeMillis()
+        var held=false
+        var count=0
+        var cx=x
+        var cy=y
+        var stage="down"
+        fun send(action:Int):Boolean {
+            val event=MotionEvent.obtain(start,SystemClock.uptimeMillis(),action,cx,cy,0)
+            event.source=InputDevice.SOURCE_TOUCHSCREEN
+            return try { ui.injectInputEvent(event,true) } finally { event.recycle() }
+        }
+        try {
+            if (!send(MotionEvent.ACTION_DOWN)) return "down_rejected:0"
+            held=true
+            stage="move"
+            val dx = endX - x
+            val dy = endY - y
+            val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            val arcSign = if ((start and 1L) == 0L) 1f else -1f
+            val arcAmp = (dist * 0.006f).coerceIn(0f, 3.0f) * arcSign
+            val nx = if (dist > 1f) -dy / dist else 0f
+            val ny = if (dist > 1f) dx / dist else 0f
             for (i in 1..steps) {
-                val remaining = downTime + moveMs * i / steps - SystemClock.uptimeMillis()
-                if (remaining > 0) SystemClock.sleep(remaining)
-                val t = i.toFloat() / steps
-                val cx = fromXPx + (toXPx - fromXPx) * t
-                val cy = fromYPx + (toYPx - fromYPx) * t
-                val move = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, cx, cy, 0).apply {
-                    source = InputDevice.SOURCE_TOUCHSCREEN
-                }
-                val ok = try { ui.injectInputEvent(move, true) } finally { move.recycle() }
-                if (!ok) return@runCatching false
+                val wait=start+duration*i/steps-SystemClock.uptimeMillis()
+                if (wait>0) SystemClock.sleep(wait)
+                val t = i.toFloat() / steps.toFloat()
+                // Smoothstep ease-in-out + subtle quadratic arc; endpoints stay exact and dwell zeroes velocity.
+                val u = t * t * (3f - 2f * t)
+                val bow = 4f * t * (1f - t) * arcAmp
+                cx = x + dx * u + nx * bow
+                cy = y + dy * u + ny * bow
+                if (!send(MotionEvent.ACTION_MOVE)) return "move_failed:$count"
+                count++
             }
-            if (dwell > 0L) {
-                SystemClock.sleep(dwell)
-                val hold = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_MOVE, toXPx, toYPx, 0).apply {
-                    source = InputDevice.SOURCE_TOUCHSCREEN
-                }
-                try { ui.injectInputEvent(hold, true) } finally { hold.recycle() }
+            if (dwellMs>0) {
+                stage="hold"
+                SystemClock.sleep(dwellMs.coerceAtMost(200).toLong())
+                if (!send(MotionEvent.ACTION_MOVE)) return "hold_failed:$count"
             }
-            val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, toXPx, toYPx, 0).apply {
-                source = InputDevice.SOURCE_TOUCHSCREEN
-            }
-            try { ui.injectInputEvent(up, true) } finally { up.recycle() }
-        }.onFailure { err ->
-            if (err is SecurityException) injectSupported = false
-        }.getOrDefault(false)
+            stage="up"
+            if (!send(MotionEvent.ACTION_UP)) return "up_failed:$count"
+            held=false
+            return "success:$count"
+        } catch (_:SecurityException) {
+            injectSupported=false
+            return "permission_${stage}:$count"
+        } catch (_:Exception) {
+            return "unknown_${stage}:$count"
+        } finally {
+            if (held) runCatching { send(MotionEvent.ACTION_CANCEL) }
+        }
     }
 
     private var ownerToken: android.os.IBinder? = null
@@ -121,33 +147,114 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         }
     }
 
-    override fun setTaskBoost(enabled: Boolean, owner: android.os.IBinder?): Boolean = synchronized(boostLock) {
+    private var applied = "0"
+    override fun setTaskBoost(enabled: Boolean, owner: android.os.IBinder?) = setScaledBoost(enabled,owner,"0")
+
+    @SuppressLint("PrivateApi")
+    private fun windowManager(): Any? = wmService ?: runCatching {
+        val sm = Class.forName("android.os.ServiceManager")
+        val binder = sm.getMethod("getService", String::class.java).invoke(null, "window") as? android.os.IBinder ?: return@runCatching null
+        val stub = Class.forName("android.view.IWindowManager\$Stub")
+        stub.getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)
+    }.getOrNull()?.also { wmService = it }
+
+    private fun readWmScales(): FloatArray? = runCatching {
+        val wm = windowManager() ?: return@runCatching null
+        wm.javaClass.getMethod("getAnimationScales").invoke(wm) as? FloatArray
+    }.getOrNull()?.takeIf { it.size >= 3 }
+
+    private fun writeWmScales(scales: FloatArray): Boolean = runCatching {
+        val wm = windowManager() ?: return@runCatching false
+        wm.javaClass.getMethod("setAnimationScales", FloatArray::class.java).invoke(wm, scales)
+        true
+    }.getOrDefault(false)
+
+    private fun readGlobalTriple(): Triple<String, String, String>? = runCatching {
+        val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c",
+            "settings get global window_animation_scale; settings get global transition_animation_scale; settings get global animator_duration_scale"))
+        val lines = proc.inputStream.bufferedReader().readLines().map { it.trim() }
+        if (proc.waitFor() != 0 || lines.size < 3) return@runCatching null
+        Triple(lines[0], lines[1], lines[2])
+    }.getOrNull()
+
+    private fun writeGlobalBatch(entries: List<Pair<String, String>>): Boolean {
+        if (entries.isEmpty()) return true
+        val cmd = entries.joinToString("; ") { (k, v) ->
+            if (v == "null" || v.isEmpty()) "settings delete global $k" else "settings put global $k $v"
+        }
+        return runCatching {
+            val proc = Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd))
+            proc.waitFor() == 0
+        }.getOrDefault(false)
+    }
+
+    override fun setScaledBoost(enabled: Boolean, owner: android.os.IBinder?, scale: String?): Boolean = synchronized(boostLock) {
+        if (scale==null || scale !in setOf("0","0.1","0.25","0.5")) return@synchronized false
+        val target = scale.toFloat()
         if (enabled) {
             if (owner == null) return@synchronized false
-            if (savedAnimScales != null && !setTaskBoost(false, null)) return@synchronized false
-            val win = readGlobalSetting("window_animation_scale")
-            val trans = readGlobalSetting("transition_animation_scale")
-            val anim = readGlobalSetting("animator_duration_scale")
-            if (listOf(win, trans, anim).any { it != "null" && it.toFloatOrNull()?.isFinite() != true }) return@synchronized false
+            if ((savedWmScales != null || savedAnimScales != null) && !setTaskBoost(false, null)) return@synchronized false
+            // Fast path: direct IWindowManager Binder RPC (<2 ms, zero subprocess forks).
+            val wmBefore = readWmScales()
+            if (wmBefore != null) {
+                val updated = wmBefore.copyOf()
+                updated[0] = target; updated[1] = target; updated[2] = target
+                if (writeWmScales(updated)) {
+                    owner.linkToDeath(ownerDeath, 0)
+                    ownerToken = owner
+                    applied = scale
+                    savedWmScales = wmBefore.copyOf()
+                    return@synchronized true
+                }
+            }
+            // Fallback: single-shell batch settings update (1 fork instead of 6).
+            val prior = readGlobalTriple() ?: return@synchronized false
+            if (listOf(prior.first, prior.second, prior.third).any { it != "null" && it.toFloatOrNull()?.isFinite() != true }) return@synchronized false
             owner.linkToDeath(ownerDeath, 0)
             ownerToken = owner
-            savedAnimScales = Triple(win, trans, anim)
-            val ok = writeGlobalSetting("window_animation_scale", "0") &&
-                writeGlobalSetting("transition_animation_scale", "0") &&
-                writeGlobalSetting("animator_duration_scale", "0")
+            applied = scale
+            savedAnimScales = prior
+            val ok = writeGlobalBatch(listOf(
+                "window_animation_scale" to scale,
+                "transition_animation_scale" to scale,
+                "animator_duration_scale" to scale,
+            ))
             if (!ok) setTaskBoost(false, null)
             ok
         } else {
+            val wmSaved = savedWmScales
+            if (wmSaved != null) {
+                val current = readWmScales()
+                val ok = if (current != null && current.size >= 3) {
+                    val merged = current.copyOf()
+                    val appliedF = applied.toFloat()
+                    for (i in 0..2) {
+                        if (kotlin.math.abs(current[i] - appliedF) < 0.001f) merged[i] = wmSaved[i]
+                    }
+                    writeWmScales(merged)
+                } else writeWmScales(wmSaved)
+                if (ok) {
+                    savedWmScales = null
+                    runCatching { ownerToken?.unlinkToDeath(ownerDeath, 0) }
+                    ownerToken = null
+                }
+                return@synchronized ok
+            }
             val saved = savedAnimScales ?: return@synchronized true
-            val ok1 = writeGlobalSetting("window_animation_scale", saved.first)
-            val ok2 = writeGlobalSetting("transition_animation_scale", saved.second)
-            val ok3 = writeGlobalSetting("animator_duration_scale", saved.third)
-            if (ok1 && ok2 && ok3) {
+            val current = readGlobalTriple() ?: return@synchronized false
+            val appliedF = applied.toFloat()
+            val writes = buildList {
+                if (current.first.toFloatOrNull() == appliedF) add("window_animation_scale" to saved.first)
+                if (current.second.toFloatOrNull() == appliedF) add("transition_animation_scale" to saved.second)
+                if (current.third.toFloatOrNull() == appliedF) add("animator_duration_scale" to saved.third)
+            }
+            val ok = writeGlobalBatch(writes)
+            if (ok) {
                 savedAnimScales = null
                 runCatching { ownerToken?.unlinkToDeath(ownerDeath, 0) }
                 ownerToken = null
             }
-            ok1 && ok2 && ok3
+            ok
         }
     }
 

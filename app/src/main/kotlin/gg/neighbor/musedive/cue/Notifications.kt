@@ -75,6 +75,8 @@ object Notifications {
             .setSmallIcon(R.drawable.ic_talk)
             .setContentTitle(context.getString(R.string.work_working))
             .setContentText(text)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setShowWhen(false)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setContentIntent(openApp(context))
@@ -82,7 +84,7 @@ object Notifications {
         if (android.os.Build.VERSION.SDK_INT >= 36) {
             // API 36.0 lacks the newer builder setter. Use the AndroidX promotion request key.
             builder.addExtras(android.os.Bundle().apply { putBoolean("android.requestPromotedOngoing", true) })
-            builder.setShortCriticalText(if (planned) "$index/$total" else label.take(7))
+            builder.setShortCriticalText(if (planned) "$index/$total" else label.take(7).trimEnd { it.isHighSurrogate() })
             val style = Notification.ProgressStyle()
             if (planned) style.setProgress((index - 1) * 100 / total) else style.setProgressIndeterminate(true)
             builder.setStyle(style)

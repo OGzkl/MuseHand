@@ -37,6 +37,9 @@ data class ScreenItem(
     val description: String? = null,
     val placeholder: String? = null,
     val listKey: String? = null,
+    val listColumn: Int? = null,
+    val dialogPart: String? = null,
+    val guardedClick: Boolean = false,
 ) {
     val centerX get() = (left + right) / 2
     val centerY get() = (top + bottom) / 2

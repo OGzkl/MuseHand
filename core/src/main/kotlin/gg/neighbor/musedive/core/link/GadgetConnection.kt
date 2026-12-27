@@ -69,6 +69,7 @@ class GadgetConnection(
     private val onRecordChanged: (MusePairingRecord) -> Unit = {},
     private val keys: X25519KeySource = X25519KeySource.Random,
     private val endpoints: (MusePairingRecord) -> MuseEndpoints = MuseEndpoints::of,
+    private val audit: InvocationAudit? = null,
 ) {
     var record: MusePairingRecord = record
         private set
@@ -140,6 +141,7 @@ class GadgetConnection(
                 socket = socket,
                 registerParams = MuseApi.registerParams(record.nodeId, appVersion),
                 onInvoke = onInvoke,
+                audit = audit,
                 onRegistered = {
                     backoff.reset()
                     onState(LinkState.Connected)

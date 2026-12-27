@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -56,16 +57,20 @@ internal fun ChatTimeline(lines: List<ChatLine>, name: String, limit: Dp, modifi
                     Modifier.align(Alignment.CenterHorizontally).padding(vertical = 6.dp),
                     style = MuseType.small, color = palette.ink2)
                 if (line.notice) {
-                    Text(line.text, Modifier.align(Alignment.CenterHorizontally).padding(horizontal = 16.dp, vertical = 4.dp),
-                        style = MuseType.note, color = palette.ink2)
+                    SelectionContainer(Modifier.align(Alignment.CenterHorizontally)) {
+                        Text(line.text, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            style = MuseType.note, color = palette.ink2)
+                    }
                 } else {
                     if (!mine && (gap || prev?.mine == true || prev?.notice == true))
                         Text(name, Modifier.padding(start = 12.dp, bottom = 4.dp), style = MuseType.small, color = palette.ink2)
-                    Text(line.text, Modifier.widthIn(max = limit)
-                        .background(if (mine) palette.ink else palette.surface,
-                            RoundedCornerShape(20.dp, 20.dp, if (mine) 5.dp else 20.dp, if (mine) 20.dp else 5.dp))
-                        .padding(horizontal = 16.dp, vertical = 11.dp),
-                        style = MuseType.body, color = if (mine) palette.paper else palette.ink)
+                    SelectionContainer {
+                        Text(line.text, Modifier.widthIn(max = limit)
+                            .background(if (mine) palette.ink else palette.surface,
+                                RoundedCornerShape(20.dp, 20.dp, if (mine) 5.dp else 20.dp, if (mine) 20.dp else 5.dp))
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                            style = MuseType.body, color = if (mine) palette.paper else palette.ink)
+                    }
                 }
             }
         }

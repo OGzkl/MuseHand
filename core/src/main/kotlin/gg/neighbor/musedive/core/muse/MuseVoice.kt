@@ -66,6 +66,7 @@ data class MuseChatRow(
     val replyTo: String = "",
     val text: String = "",
     val ready: Boolean = true,
+    val turnComplete: Boolean = false,
 ) {
     companion object {
         fun parse(line: String, chat: UUID? = null): MuseChatRow? {
@@ -84,6 +85,7 @@ data class MuseChatRow(
                 replyTo = fields.string("reply_to_message_id") ?: fields.string("parent_message_id") ?: "",
                 text = fields.string("display_text") ?: fields.string("content") ?: fields.string("text") ?: "",
                 ready = fields.boolean("display_text_ready") ?: true,
+                turnComplete = fields.boolean("turn_complete") == true,
             )
         }
     }
@@ -104,7 +106,10 @@ class MuseChatTurn {
         private set
     private val _replies = mutableListOf<String>()
     val replies: List<String> get() = _replies
-    private val spoken = HashSet<String>()
+    @Volatile var complete = false
+        private set
+    private var boundReply = false
+    private val spoken = linkedSetOf<String>()
     private val early = ArrayDeque<MuseChatRow>()
     private val pieces = HashMap<String, Piece>()
 
@@ -124,7 +129,12 @@ class MuseChatTurn {
             return null
         }
         fun ours(replyTo: String) = replyTo.isEmpty() || replyTo == ack.noteId || replyTo == ack.parentId
+        val bound = ack.noteId.isNotBlank() && row.replyTo == ack.noteId
         when (row.event) {
+            "turn_complete", "turn.complete" -> {
+                if (bound && boundReply && row.ready && row.turnComplete && pieces.isEmpty()) complete = true
+                return null
+            }
             "message.user" -> {
                 if (row.messageId == ack.noteId || row.messageId == ack.parentId) {
                     val words = row.text.split("\n[file:").first()
@@ -133,6 +143,7 @@ class MuseChatTurn {
                 return null
             }
             "delta.message_start", "delta.text_append" -> {
+                if (ours(row.replyTo)) complete = false
                 val piece = pieces.getOrPut(row.messageId) { Piece() }
                 if (row.replyTo.isNotEmpty()) piece.replyTo = row.replyTo
                 if (row.event == "delta.text_append") piece.text.append(row.text)
@@ -143,7 +154,16 @@ class MuseChatTurn {
                 val piece = pieces[row.messageId]
                 val text = row.text.ifEmpty { piece?.text?.toString() ?: "" }
                 val replyTo = row.replyTo.ifEmpty { piece?.replyTo ?: "" }
-                if (text.isEmpty() || !ours(replyTo) || row.messageId in spoken) return null
+                if (!ours(replyTo)) return null
+                val exact = ack.noteId.isNotBlank() && replyTo == ack.noteId
+                if (row.messageId in spoken) {
+                    if (boundReply && exact && row.ready && row.turnComplete && pieces.isEmpty() &&
+                        row.messageId.isNotBlank() && row.messageId == spoken.lastOrNull()) complete = true
+                    return null
+                }
+                if (text.isEmpty()) return null
+                boundReply = exact
+                complete = exact && row.ready && row.turnComplete && pieces.keys.all { it == row.messageId }
                 spoken += row.messageId
                 pieces.remove(row.messageId)
                 _replies += text
@@ -160,7 +180,7 @@ class MuseChatTurn {
 }
 
 /** When a spoken turn is over: once speech has been heard and the room has gone quiet again, or at the length limit. */
-class VoiceEndDetector(private val rate: Int) {
+class VoiceEndDetector(private val rate: Int, private val quietSeconds: Double = QUIET_SECONDS, private val resumedSeconds: Double = RESUMED_SECONDS) {
     var heardSpeech = false
         private set
     private var noise: Double? = null
@@ -192,7 +212,7 @@ class VoiceEndDetector(private val rate: Int) {
             // Only learn from quieter blocks, without a calibration delay before the first word.
             noise = noise?.let { it * 0.9 + level * 0.1 } ?: level
         }
-        return totalSamples >= rate * MAX_SECONDS || quietSamples >= rate * (if (resumed) RESUMED_SECONDS else QUIET_SECONDS)
+        return totalSamples >= rate * MAX_SECONDS || quietSamples >= rate * (if (resumed) resumedSeconds else quietSeconds)
     }
 
     companion object {
@@ -200,6 +220,10 @@ class VoiceEndDetector(private val rate: Int) {
         private const val MAX_LEVEL = 700.0
         const val QUIET_SECONDS = 2.5
         const val RESUMED_SECONDS = 3.2
+        const val BALANCED_QUIET_SECONDS = 1.45
+        const val BALANCED_RESUMED_SECONDS = 2.15
+        const val FAST_QUIET_SECONDS = 1.15
+        const val FAST_RESUMED_SECONDS = 1.75
         const val MAX_SECONDS = 30.0
     }
 }

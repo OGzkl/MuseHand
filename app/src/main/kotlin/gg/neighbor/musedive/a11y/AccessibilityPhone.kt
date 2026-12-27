@@ -42,7 +42,9 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     override fun controlLight(active: Boolean, immediate: Boolean) {
         service?.edgeLight?.signal(lightOwner, active, immediate)
     }
+    override val diagnostics = gg.neighbor.musedive.core.command.InputDiagnostics()
     override val speed get() = (app as gg.neighbor.musedive.MuseDiveApp).prefs.actionSpeed.value
+    override val keyboardSuppressed get() = service?.keyboardHidden == true
     private val app = context.applicationContext
     private val display = DisplayInfo(app)
     private val launcher = AppLauncher(app)
@@ -67,6 +69,10 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     override fun displaySizeDp(): Point = display.sizeDp()
     override fun matchesFocus(item: ScreenItem, field: TextField): Boolean =
         item.ref != null && service?.let { TextEntry(it).current(field) } == item.ref
+    override fun scrollEvidence() = service?.lastScroll
+    override fun messageSequence() = service?.messages?.sequence ?: 0L
+    override fun messagesAfter(pkg: String, sequence: Long) =
+        service?.messages?.read(pkg, SystemClock.uptimeMillis(), sequence).orEmpty()
     override fun transientMessages(pkg: String) = service?.messages?.read(pkg, SystemClock.uptimeMillis()).orEmpty()
     override fun activePackage(): String? = service?.cachedWindowState()?.activePackage
     override fun foregroundMatches(pkg: String) = service?.foregroundMatches(pkg) == true
@@ -101,6 +107,14 @@ class AccessibilityPhone(context: Context) : PhoneActions {
                 else -> node.contentDescription
             }
             if (text?.toString().orEmpty().trim() != target.text) return null
+            if (target.guardedClick) {
+                if (target.dialogPart!=null) {
+                    if (node.viewIdResourceName!=target.dialogPart) return null
+                } else if (!node.isCheckable || (Build.VERSION.SDK_INT>=36 &&
+                    node.checked !in setOf(AccessibilityNodeInfo.CHECKED_STATE_TRUE,AccessibilityNodeInfo.CHECKED_STATE_FALSE)) ||
+                    node.isChecked!=target.checked) return null
+                return if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) "node" else null
+            }
         }
         return GestureDriver(s, display).tap(x, y, kind, node)
     }
@@ -114,23 +128,72 @@ class AccessibilityPhone(context: Context) : PhoneActions {
 
     override fun touchEpoch() = service?.touchEpoch ?: -1L
     override fun inputEpoch() = service?.inputEpoch ?: 0L
-    override suspend fun scrollList(window: Int, path: String, touch: Long): Boolean {
+    override fun navigationMemory(version:Long,save:String?):String? {
+        val prefs=(app as gg.neighbor.musedive.MuseDiveApp).prefs
+        if (!prefs.rememberNavigation.value) return null
+        val data=app.getSharedPreferences("settings_paths",Context.MODE_PRIVATE)
+        if (save!=null) data.edit().putLong("version",version).putLong("at",System.currentTimeMillis())
+            .putString("edges",save).apply()
+        if (data.getLong("version",-1)!=version || System.currentTimeMillis()-data.getLong("at",0) !in 0..604800000L)
+            return null
+        return data.getString("edges",null)
+    }
+    override fun packageVersion(pkg: String): Long? = runCatching {
+        val info = service?.packageManager?.getPackageInfo(pkg,0) ?: return null
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+    }.getOrNull()
+
+    override suspend fun scrollList(window: Int, path: String, touch: Long) =
+        moveList("com.android.settings",window,path,touch,true,.75f)
+
+    override suspend fun moveList(pkg: String, window: Int, path: String, touch: Long, down: Boolean, amount: Float): Boolean {
         val s = service ?: return false
         var node = s.rootInActiveWindow ?: return false
-        for (part in path.split('/').drop(1)) node = node.getChild(part.toIntOrNull() ?: return false) ?: return false
+        fun stop(reason:String):Boolean { diagnostics.mark("node_status",reason); return false }
+        diagnostics.mark("backend_actual","node")
+        for (part in path.split('/').drop(1)) node = node.getChild(part.toIntOrNull() ?: return stop("bad_path")) ?: return stop("path_changed")
         val state = s.freshWindowState()
         if (!node.refresh() || !node.isScrollable || !node.isVisibleToUser || VisibleArea.offscreen(node) || sideways(node) ||
-            node.windowId != window || state.activeWindowId != window || node.packageName?.toString() != "com.android.settings" ||
-            touchEpoch() != touch) return false
-        val down = AccessibilityAction.ACTION_SCROLL_DOWN.id
-        val action = if (node.actionList.any { it.id == down }) down else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            node.windowId != window || state.activeWindowId != window || node.packageName?.toString() != pkg || activePackage() != pkg ||
+            touchEpoch() != touch) return stop("node_stale")
+        val direction = if (down) AccessibilityAction.ACTION_SCROLL_DOWN.id else AccessibilityAction.ACTION_SCROLL_UP.id
+        val action = if (node.actionList.any { it.id == direction }) direction else
+            if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val ids=node.actionList.map { it.id }
+        val forward=AccessibilityAction.ACTION_SCROLL_DOWN.id in ids || AccessibilityNodeInfo.ACTION_SCROLL_FORWARD in ids
+        val backward=AccessibilityAction.ACTION_SCROLL_UP.id in ids || AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in ids
+        diagnostics.mark("forward",forward)
+        diagnostics.mark("backward",backward)
+        if (action !in ids && (forward || backward)) return stop("direction_unavailable")
+        fun send(args:android.os.Bundle?=null):Boolean {
+            val ok=node.performAction(action,args)
+            diagnostics.mark("node_status",if(ok) "accepted" else "rejected")
+            diagnostics.outcome("node",ok,SystemClock.uptimeMillis())
+            return ok
+        }
         if (Build.VERSION.SDK_INT >= 35 && node.isGranularScrollingSupported) {
             val args = android.os.Bundle().apply {
-                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_SCROLL_AMOUNT_FLOAT, .75f)
+                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_SCROLL_AMOUNT_FLOAT, amount)
             }
-            return node.performAction(action, args)
+            diagnostics.mark("granular",true)
+            return send(args)
         }
-        return node.performAction(action)
+        diagnostics.mark("granular",false)
+        // Prefer the node action. Only use a bounded gesture when no semantic action exists.
+        if(action in ids || !diagnostics.usable("gesture",SystemClock.uptimeMillis())) return send()
+        val rect=Rect().also(node::getBoundsInScreen)
+        val displaySize=display.sizePx()
+        if(!rect.intersect(0,0,displaySize.x,displaySize.y) || rect.height()<180 || rect.width()<96)
+            return stop("unsafe_bounds")
+        val density=display.density().toDouble()
+        val center=rect.exactCenterY()/density
+        val x=rect.exactCenterX()/density
+        val span=(if(down) 1 else -1)*rect.height()*amount.coerceIn(.35f,.70f)/(2*density)
+        if(window!=windowId() || activePackage()!=pkg || touchEpoch()!=touch) return stop("node_stale")
+        diagnostics.mark("backend_actual","bounded_gesture")
+        val accepted=GestureDriver(s,display).swipe(x,center+span,x,center-span,300,false)
+        diagnostics.outcome("gesture",accepted,SystemClock.uptimeMillis())
+        return accepted
     }
 
     override suspend fun scroll(forward: Boolean): Boolean = withContext(Dispatchers.Default) {
@@ -141,10 +204,22 @@ class AccessibilityPhone(context: Context) : PhoneActions {
         node.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
     }
 
-    override suspend fun launcherApps(): List<LauncherApp> = withContext(Dispatchers.Default) { launcher.apps() }
+    override suspend fun launcherApps(): List<LauncherApp> = withContext(Dispatchers.Default) {
+        diagnostics.mark("app_functions",runCatching { launcher.functionAccess() }.getOrDefault("unavailable"))
+        launcher.apps()
+    }
     override suspend fun launch(app: LauncherApp): Boolean = AppLauncher(service ?: return false).launch(app)
     override suspend fun openRoute(route: gg.neighbor.musedive.core.command.DirectRoute, uri: String): Boolean =
         AppLauncher(service ?: return false).openRoute(route, uri)
+    override fun trustedDestination(page: gg.neighbor.musedive.core.command.SystemPage, pkg:String?):Boolean {
+        if (pkg==page.pkg) return true
+        if (pkg!="com.miui.securitycenter" || page.wire !in setOf("storage","apps","battery")) return false
+        return runCatching {
+            val flags=app.packageManager.getApplicationInfo(pkg,0).flags
+            flags and (android.content.pm.ApplicationInfo.FLAG_SYSTEM or
+                android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)!=0
+        }.getOrDefault(false)
+    }
     override suspend fun openPage(page: gg.neighbor.musedive.core.command.SystemPage): Boolean = AppLauncher(service ?: return false).openSystemPage(page)
     override fun homePackages(): Set<String> = launcher.homePackages()
 
@@ -156,8 +231,15 @@ class AccessibilityPhone(context: Context) : PhoneActions {
 
     override suspend fun screenshot(request: gg.neighbor.musedive.core.command.ShotRequest): Screenshot {
         val s = service ?: return Screenshot.Unavailable("accessibility_off")
-        val shooter = screenshotter?.takeIf { it.first === s }?.second ?: Screenshotter(s).also { screenshotter = s to it }
+        val shooter = screenshotter?.takeIf { it.first === s }?.second ?: run { screenshotter?.second?.release(); Screenshotter(s).also { screenshotter = s to it } }
+        if (shooter.canCaptureWindowDirectly()) return withContext(Dispatchers.Default) { shooter.jpeg(request) }
         return s.edgeLight.withoutGlow { withContext(Dispatchers.Default) { shooter.jpeg(request) } }
+    }
+
+    override fun guide(x: Double, y: Double, hint: String?, durationMs: Long): Boolean {
+        val s = service ?: return false
+        s.cursor.guide(display.toPx(x), display.toPx(y), hint, durationMs)
+        return true
     }
 
     override suspend fun focusedField(): TextField? = service?.let { TextEntry(it).focused() }
@@ -172,6 +254,17 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     override suspend fun key(action: KeyAction, field: TextField?): String? {
         val s = service ?: return null
         return GlobalKeys.press(s, TextEntry(s), action, field)
+    }
+
+    override suspend fun confirmAction(label: String, packageName: String?): Boolean? {
+        val s = service ?: return false
+        val appName = packageName?.let { pkg ->
+            runCatching {
+                val info = app.packageManager.getApplicationInfo(pkg, 0)
+                app.packageManager.getApplicationLabel(info).toString()
+            }.getOrNull()
+        } ?: packageName
+        return s.actionGuard.confirm(label, appName)
     }
 
     private fun verticalScrollable(s: AccessibilityService): AccessibilityNodeInfo? {

@@ -53,10 +53,20 @@ data class TextField(
  * accelerated via Shizuku), and by fakes in tests. Every call returns false or null instead of throwing when the
  * phone cannot do it.
  */
+data class ScrollEvidence(val pkg: String, val window: Int, val time: Long, val y: Int, val maxY: Int)
+
 interface PhoneActions {
+    val diagnostics: InputDiagnostics? get() = null
+    fun scrollEvidence(): ScrollEvidence? = null
+    fun messageSequence(): Long = 0
+    fun messagesAfter(pkg: String, sequence: Long): List<String> = emptyList()
     /** Visual feedback only. Call after input guards, never for queueing or observation. */
     fun controlLight(active: Boolean, immediate: Boolean = false) {}
     val speed: ActionSpeed get() = ActionSpeed.STABLE
+    /** True when system animations are scaled to 0 during the current task, allowing tighter settle windows. */
+    val animationsDisabled: Boolean get() = false
+    /** True when the soft keyboard is suppressed during the current task, avoiding IME connection churn on focus. */
+    val keyboardSuppressed: Boolean get() = false
     /** When true, reverts VisualFrame/tap freshness checks to strict event-timestamp equality. */
     val strictFreshness: Boolean get() = false
     /** Numeric-only accessibility event counters (never contains package names or screen text). */
@@ -81,6 +91,7 @@ interface PhoneActions {
     /** The apps of every window on the screen (split screen, dialogs over an app), without reading their content. */
     fun visiblePackages(): Set<String>
 
+    fun preview():ScreenSnapshot? = null
     suspend fun snapshot(): ScreenSnapshot?
 
     /** Returns how the tap went out (`click_action` or `gesture`), or null when it could not be delivered. */
@@ -94,6 +105,9 @@ interface PhoneActions {
     suspend fun scroll(forward: Boolean): Boolean
     fun touchEpoch(): Long = 0
     fun inputEpoch(): Long = 0
+    fun navigationMemory(version:Long, save:String?=null):String? = null
+    fun packageVersion(pkg: String): Long? = null
+    suspend fun moveList(pkg: String, window: Int, path: String, touch: Long, down: Boolean, amount: Float): Boolean = false
     suspend fun scrollList(window: Int, path: String, touch: Long): Boolean = false
 
     suspend fun launcherApps(): List<LauncherApp>
@@ -102,6 +116,7 @@ interface PhoneActions {
 
     /** Tier-0 zero-read bypass: opens an allow-listed Android Settings page directly via system Intent. */
     suspend fun openRoute(route: DirectRoute, uri: String): Boolean = false
+    fun trustedDestination(page:SystemPage, pkg:String?):Boolean = pkg==page.pkg
     suspend fun openPage(page: SystemPage): Boolean = false
 
     /** Packages of the default launcher (Home). */
@@ -129,4 +144,13 @@ interface PhoneActions {
 
     /** Returns how the key went out, or null when this phone cannot press it. */
     suspend fun key(action: KeyAction, field: TextField?): String?
+
+    /**
+     * Blocking on-device owner confirmation for yellow-tier irreversible actions (external messages, publish, delete, order).
+     * Returns true if approved, false if declined/timed out, or null when no interactive confirmation UI is available.
+     */
+    suspend fun confirmAction(label: String, packageName: String?): Boolean? = null
+
+    /** Read-only Guide / Show Mode: draws a click-through pulsing ring and optional hint at dp coordinates without injecting input. */
+    fun guide(x: Double, y: Double, hint: String? = null, durationMs: Long = 5000L): Boolean = false
 }

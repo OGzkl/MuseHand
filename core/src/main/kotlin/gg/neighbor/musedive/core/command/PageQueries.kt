@@ -49,10 +49,10 @@ internal class PageQueries(private val phone: PhoneActions, private val clock: C
                     (id == null || it.resourceId == id) && TargetFilter.matches(it, p, screen!!.height) }
             val visual = p.flag("visual_stable") == true
             var stable = !visual
-            if (visual && hit) {
+            if (visual && hit && screen?.isLoading() == false) {
                 val next = sample?.invoke(checkNotNull(screen)) ?: return LinkResult.error("visual check unavailable")
                 val tree = TreeSignature.of(screen)
-                stable = previousTree == tree && visuallyQuiet(prior, pixels, next)
+                stable = event == phone.lastEventMs() && previousTree == tree && visuallyQuiet(prior, pixels, next)
                 prior = pixels.takeIf { previousTree == tree }
                 pixels = next
                 previousTree = tree
@@ -72,64 +72,7 @@ internal class PageQueries(private val phone: PhoneActions, private val clock: C
         return LinkResult.error("condition timeout")
     }
 
-    suspend fun readList(p: Params): JsonObject {
-        val max = if (!p.has("max_scrolls")) 2 else p.int("max_scrolls")?.takeIf {
-            it in 0..3 && it.toDouble() == p.number("max_scrolls")
-        } ?: return LinkResult.error("invalid scroll limit")
-        val stop = p.string("stop_text")
-        if (p.has("stop_text") && stop.isNullOrBlank()) return LinkResult.error("invalid stop text")
-        val pkg = "com.android.settings"
-        val window = phone.windowId()
-        val touch = phone.touchEpoch()
-        val rotation = phone.rotation()
-        fun changed() = blocked() || window < 0 || phone.activePackage() != pkg || phone.windowId() != window ||
-            phone.touchEpoch() != touch || phone.rotation() != rotation
-        val until = clock.nowMs() + 8000
-        val rows = mutableListOf<String>()
-        var path: String? = null
-        var previous = emptyList<String>()
-        var count = 0
-        var bytes = 0
-        fun result(reason: String) = if (changed()) LinkResult.error("list interrupted") else LinkResult.ok(buildJsonObject {
-            put("rows", JsonArray(rows.map(::JsonPrimitive)))
-            put("scrolls", count)
-            put("stopped_by", reason)
-            put("partial", reason != "target_found")
-        })
-        while (true) {
-            if (changed()) return LinkResult.error("settings list interrupted")
-            val event = phone.lastEventMs()
-            val screen = phone.snapshot() ?: return LinkResult.error("no list screen")
-            if (invalid(screen) || changed() || screen.packageName != pkg || screen.keyboardVisible)
-                return LinkResult.error("list unavailable")
-            if (clock.nowMs() >= until) return result("timeout")
-            val items = screen.items.filter { it.windowId == window && it.app == pkg &&
-                it.listKey != null && !it.editable && it.text.isNotBlank() }
-            val current = items.mapNotNull { it.listKey }.distinct().singleOrNull()
-                ?: return LinkResult.error("need a single visible settings list")
-            if (path != null && current != path) return LinkResult.error("list changed")
-            path = current
-            val page = items.groupBy { (it.row?.let { n -> "row$n" } ?: "y${(it.centerY / 8).toInt()}") to it.column }
-                .values.map { line -> line.joinToString(" · ") { it.text }.take(400) }
-            if (page == previous) return result("no_progress")
-            val offset = if (previous.isEmpty()) 0 else overlap(previous, page) ?: return result("uncertain_overlap")
-            if (offset == page.size) return result("no_progress")
-            for (row in page.drop(offset)) {
-                bytes += JsonPrimitive(row).toString().toByteArray().size + 1
-                if (bytes > 48000 || rows.size >= 160) return result("budget")
-                rows.add(row)
-            }
-            if (changed()) return LinkResult.error("list interrupted")
-            if (stop != null && items.any { it.text == stop }) return result("target_found")
-            if (count >= max) return result("scroll_limit")
-            if (phone.lastEventMs() != event) return result("unstable")
-            val at = clock.nowMs()
-            if (!phone.scrollList(window, current, touch)) return LinkResult.error("scroll not confirmed")
-            count++
-            previous = page
-            if (!Settle.waitForQuiet(phone, clock, at) || changed()) return LinkResult.error("scroll interrupted")
-        }
-    }
+    suspend fun readList(p: Params): JsonObject = CollectionReader(phone,clock,owner).read(p)
 
     companion object {
         // Ignore a small recurring animation, but never hide motion spreading across the page.

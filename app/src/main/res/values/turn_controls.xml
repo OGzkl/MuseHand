@@ -1,0 +1,5 @@
+<resources>
+    <string name="cancel_turn">Cancel</string>
+    <string name="wait_owner">Waiting for you to take over</string>
+    <string name="turn_timeout">Reply timed out. Check the current result before retrying.</string>
+</resources>

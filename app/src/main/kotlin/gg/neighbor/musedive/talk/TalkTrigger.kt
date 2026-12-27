@@ -22,5 +22,9 @@ object TalkTrigger {
         }
     }
 
+    fun finishListeningNow() {
+        MuseLinkService.instance?.talk?.finishListeningNow()
+    }
+
     fun intent(context: Context): Intent = Intent(context, TalkActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }

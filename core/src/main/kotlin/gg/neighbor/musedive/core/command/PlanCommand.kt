@@ -16,6 +16,7 @@ internal class PlanCommand(
     private val results: ActionResults,
     private val listener: CommandListener,
     private val checkTouch: () -> Unit,
+    private val preparation: Preparation? = null,
     private val onTimes: (List<Long>) -> Unit,
 ) {
     suspend fun run(p: Params, arrived: Long, op: Operations.Entry): JsonObject {
@@ -28,6 +29,7 @@ internal class PlanCommand(
         val limit = CommandLimits.planLimitMs(GadgetTools.timeoutSeconds("phone.run") ?: 120.0, clock.nowMs() - arrived)
         val start = clock.nowMs()
         val previous = operations.prepare(op, text, p.string("resume_from"))
+        phone.diagnostics?.mark("plan_steps",plan.steps.size)
         val offset = previous?.completed ?: 0
         if (p.has("resume_from")) {
             val rest = plan.steps.drop(offset)
@@ -40,10 +42,11 @@ internal class PlanCommand(
             op.completed = offset
             op.progress = previous.progress.take(offset)
         }
-        val executor = PlanExecutor(phone, clock, owner, onStep = { index, step ->
+        val executor = PlanExecutor(phone, clock, owner, preparation = preparation, onStep = { index, step ->
             checkTouch()
+            phone.diagnostics?.mark("plan_step",index)
             val name = when (step) {
-                is Step.Tap, is Step.Ensure -> "phone.tap"
+                is Step.Tap, is Step.OptTap, is Step.Ensure -> "phone.tap"
                 is Step.Fill, is Step.Type, Step.Enter -> "phone.type"
                 is Step.Scroll, is Step.ScrollUntil -> "phone.swipe"
                 is Step.Open, is Step.OpenPage -> "phone.open"
@@ -64,6 +67,7 @@ internal class PlanCommand(
             executor.cancel()
             throw e
         }
+        preparation?.planEvent(if (report.failedStep==null) "completed" else "replan")
         onTimes(report.steps.map { it.ms })
         if (report.failedStep != null) op.progress = op.progress + report.reason.wire
         if (previous != null && (phone.activePackage() != previous.pkg || phone.windowId() != previous.window))

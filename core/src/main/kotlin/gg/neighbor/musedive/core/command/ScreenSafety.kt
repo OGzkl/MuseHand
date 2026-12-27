@@ -24,6 +24,22 @@ object ScreenSafety {
     fun privateWindow(packages: Collection<String>, active: String?) =
         active in privateApps || packages.any { it in privateApps }
 
+    /**
+     * Yellow-tier irreversible external communication, publishing, permanent deletion or order submission actions.
+     * Require explicit owner confirmation on-device without auto-approve countdowns.
+     */
+    private val yellowRisk = Regex(
+        """^(发送|群发|发表|发布|发帖|转发|提交订单|确认下单|立即购买|确认购买|立即下单|下单|确认删除|永久删除|彻底删除|清空|清空聊天记录|注销账号|注销|解除绑定|解绑|送信|投稿|注文を確定|完全に削除|send|publish|post|forward|place order|buy now|confirm order|delete permanently|clear all|deactivate)$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun yellowAction(item: ScreenItem?): String? {
+        if (item == null || item.editable || item.password) return null
+        val label = item.text.ifBlank { item.description.orEmpty() }.trim()
+        if (label.isEmpty() || label.length > 32) return null
+        return label.takeIf { yellowRisk.matches(it) }
+    }
+
     fun risky(items: List<ScreenItem>) = ScreenItems.protected(items) || items.any {
         highRisk.containsMatchIn(it.text) || highRisk.containsMatchIn(it.description.orEmpty()) ||
             highRisk.containsMatchIn(it.placeholder.orEmpty())
@@ -31,3 +47,4 @@ object ScreenSafety {
 }
 
 internal class HumanRequired : Exception()
+internal class OwnerDeclined(val label: String) : Exception()

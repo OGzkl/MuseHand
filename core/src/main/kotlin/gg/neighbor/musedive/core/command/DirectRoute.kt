@@ -6,6 +6,7 @@ enum class DirectRoute(val pkg: String, val uri: String) {
     BILI("tv.danmaku.bili", "https://www.bilibili.com/v/popular/all"),
     BILI_INTL("com.bilibili.app.in", "https://www.bilibili.com/v/popular/all"),
     YOUTUBE("com.google.android.youtube", "https://www.youtube.com/feed/subscriptions"),
+    PLAY_GAMES("com.android.vending", "https://play.google.com/store/games"),
     PLAY("com.android.vending", "https://play.google.com/store/apps"),
     GMAIL("com.google.android.gm", "mailto:"),
     BAIDU("com.baidu.BaiduMap", "geo:"),

@@ -7,7 +7,7 @@ internal object ScreenDsl {
     private fun quote(s: String) = JsonPrimitive(s.take(ScreenItems.MAX_CHARS)).toString()
         .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
-    fun attach(s: ScreenSnapshot, out: MutableMap<String, JsonElement>, prefer: String?): Map<String, Int> {
+    fun attach(s: ScreenSnapshot, out: MutableMap<String, JsonElement>, prefer: String?, limit: Int = ScreenItems.MAX_ITEMS): Map<String, Int> {
         // Carry source indices through folding, never use merged bounds for an action.
         val rows = ScreenItems.collapseRows(s.items.mapIndexed { i, item -> item.copy(ref = i) })
         val containers = rows.mapNotNull { it.within }.groupingBy { it }.eachCount()
@@ -23,7 +23,7 @@ internal object ScreenDsl {
                 v.clickable -> 2
                 else -> 3
             }
-        }.take(ScreenItems.MAX_ITEMS)) {
+        }.take(limit.coerceIn(1, ScreenItems.MAX_ITEMS))) {
             val v = rows[i]
             val index = v.ref as Int
             val raw = s.items[index]
@@ -48,6 +48,7 @@ internal object ScreenDsl {
                 if (!raw.enabled) add("disabled")
                 if (raw.clickable && role !in listOf("btn","inp")) add("clk")
                 raw.row?.let { add("r$it") }
+                raw.column?.let { add("c$it") }
                 raw.within?.takeUnless { it == "android:id/content" }?.let {
                     add("in=" + (containers[it]?.let { n -> "#$n" } ?: quote(it.substringAfter(":id/"))))
                 }

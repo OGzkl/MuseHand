@@ -17,7 +17,7 @@ data class RunReport(
         OK("ok"), POLICY("policy"), CANCELLED("cancelled"), DEADLINE("deadline"), INPUT_FAILED("inputFailed"),
         HOME_NOT_REACHED("homeNotReached"), APP_NOT_FOUND("appNotFound"), APP_NOT_OPENED("appNotOpened"),
         LABEL_NOT_FOUND("labelNotFound"), LABEL_AMBIGUOUS("labelAmbiguous"), NOT_SEEN("notSeen"),
-        NO_EFFECT("noEffect"), NOTHING_CHECKED("nothingChecked"),
+        NO_EFFECT("noEffect"), NOTHING_CHECKED("nothingChecked"), UNEXPECTED_APP_SWITCH("unexpectedAppSwitch"),
     }
 
     data class StepResult(val index: Int, val reason: Reason, val ms: Long)

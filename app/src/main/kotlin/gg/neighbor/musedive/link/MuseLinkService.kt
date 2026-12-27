@@ -74,9 +74,23 @@ class MuseLinkService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        android.util.Log.i("MuseLifecycle","link_service_start")
         work = WorkNotifier(this)
+        val prepVision by lazy { gg.neighbor.musedive.a11y.NativeVision(this) }
+        val source=gg.neighbor.musedive.a11y.shizuku.ShizukuPhone(this, AccessibilityPhone(this))
+        val buffered=gg.neighbor.musedive.a11y.ObservationBuffer(source, {
+            app.status.working.value && app.preparationMode() in setOf(gg.neighbor.musedive.core.command.PrepMode.AUTO,gg.neighbor.musedive.core.command.PrepMode.L2) &&
+                !ownerPolicy().paused && !prepVision.constrained()
+        }, { app.actionGate.generation }, { it !in ownerPolicy().blockedPackages },app.evaluation::page)
+        buffered.watch(scope,combine(app.status.working,app.prefs.policy,
+            gg.neighbor.musedive.a11y.PilotAccessibilityService.connected) { busy,policy,connected ->
+            busy && !policy.paused && connected
+        })
         dispatcher = PhoneDispatcher(
-            phone = gg.neighbor.musedive.a11y.shizuku.ShizukuPhone(this, AccessibilityPhone(this)),
+            preparation = gg.neighbor.musedive.core.command.Preparation(
+                { app.preparationMode() }, { !ownerPolicy().paused && !prepVision.constrained() },
+                { prepVision.prepareOcr() }, app.evaluation::prediction),
+            phone = buffered,
             clock = AndroidClock,
             owner = ::ownerPolicy,
             museConnected = { connection?.session?.isRegistered == true },
@@ -86,7 +100,27 @@ class MuseLinkService : Service() {
             gate = app.actionGate,
             onHandoff = { work.stopped(TaskEnd.HANDOFF); app.prefs.setPaused(true) },
         )
-        talk = TalkController(this, scope, { connection?.session }, { connection?.record?.nodeId }, work::replied)
+        val launcherPrewarm = gg.neighbor.musedive.a11y.AppLauncher(this)
+        talk = TalkController(this, scope, { connection?.session }, { connection?.record?.nodeId }, work::replied,
+            invalidate = { dispatcher.requireResync(); dispatcher.stopAll() },
+            onSteer = { dispatcher.steer() },
+            prepareListening = {
+                if (!ownerPolicy().paused && !app.status.working.value) {
+                    launcherPrewarm.warmApps()
+                    if (!prepVision.constrained()) {
+                        buffered.warmListening()
+                        if (app.preparationMode() in setOf(gg.neighbor.musedive.core.command.PrepMode.L2,
+                                gg.neighbor.musedive.core.command.PrepMode.AUTO)) prepVision.prepareOcr()
+                    }
+                }
+            })
+        scope.launch {
+            combine(app.status.working,app.status.talk,app.status.link,app.prefs.policy,
+                gg.neighbor.musedive.a11y.PilotAccessibilityService.connected) { working,talkState,link,policy,access ->
+                !working && access && !policy.paused && talkState==gg.neighbor.musedive.core.cue.TalkPhase.IDLE &&
+                    link==AppStatus.Link.Ready
+            }.distinctUntilChanged().collect { if (it) app.evaluation.inputReady() }
+        }
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
         // However the owner pauses (the Home switch, the notification, withdrawing consent), what runs stops at once.
         scope.launch {
@@ -104,14 +138,14 @@ class MuseLinkService : Service() {
             val active = combine(app.status.working, app.prefs.shizukuEnabled, ShizukuBridge.state, ShizukuBridge.taskConnection) { working, enabled, state, backend ->
                 working && enabled && state == ShizukuState.READY && backend != null
             }
-            combine(active, app.prefs.taskNoAnimation, app.prefs.taskNoKeyboard,
-                gg.neighbor.musedive.a11y.PilotAccessibilityService.connected) { running, animations, keyboard, connected ->
-                (running && animations) to (running && keyboard && connected)
+            combine(active, combine(app.prefs.taskNoAnimation,app.prefs.taskScale) { on,v -> if (on) v else null }, app.prefs.taskNoKeyboard,
+                gg.neighbor.musedive.a11y.PilotAccessibilityService.connected, app.status.working) { running, animations, keyboard, connected, working ->
+                animations?.takeIf { running } to (working && keyboard && connected)
             }.distinctUntilChanged().collect { (animations, keyboard) ->
                 kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
                     runCatching { gg.neighbor.musedive.a11y.PilotAccessibilityService.current?.suppressKeyboard(keyboard) }
                 }
-                ShizukuBridge.setTaskBoost(this@MuseLinkService, app.prefs, animations)
+                ShizukuBridge.setTaskBoost(this@MuseLinkService, app.prefs, animations != null)
             }
         }
         scope.launch {
@@ -145,6 +179,8 @@ class MuseLinkService : Service() {
             ACTION_PAUSE -> app.prefs.setPaused(true).also { dispatcher.stopAll() }
             ACTION_RESUME -> app.prefs.setPaused(false)
             ACTION_STOP_WORK -> {
+                talk.cancelCurrent()
+                dispatcher.requireResync()
                 dispatcher.stopAll()
                 work.stopped()
             }
@@ -181,6 +217,7 @@ class MuseLinkService : Service() {
     }
 
     override fun onDestroy() {
+        android.util.Log.i("MuseLifecycle","link_service_destroy")
         work.stopped(TaskEnd.INTERRUPTED)
         instance = null
         running.value = false
@@ -236,8 +273,11 @@ class MuseLinkService : Service() {
                 http = OkHttpMuseHttp(),
                 sockets = OkHttpSockets(),
                 appVersion = BuildConfig.VERSION_NAME,
+                audit = app.evaluation::invocation,
                 onInvoke = { command, params ->
-                    dispatcher.handlePaired(record.nodeId + "/" + record.preferredVmId, command, params)
+                    if(app.evaluation.testGuard?.invoke(command,params)==false)
+                        gg.neighbor.musedive.core.link.LinkResult.error("read-only benchmark: unsupported action")
+                    else dispatcher.handlePaired(record.nodeId + "/" + record.preferredVmId, command, app.evaluation.experimentParams(command,params))
                 },
                 onState = ::onLinkState,
                 onRecordChanged = app.pairing::save,
@@ -278,6 +318,12 @@ class MuseLinkService : Service() {
                 }
             }
         }
+        android.util.Log.i("MuseLifecycle","link_state=${state.javaClass.simpleName}")
+        app.evaluation.lifecycle(when(state) {
+            LinkState.Connected -> "connected"
+            is LinkState.Retrying -> "retrying"
+            else -> "connecting"
+        })
         app.status.link.value = when (state) {
             LinkState.Connected -> AppStatus.Link.Ready
             is LinkState.Retrying -> AppStatus.Link.Retrying(state.reason)
@@ -293,10 +339,15 @@ class MuseLinkService : Service() {
      * What Muse may do now. Without the owner's consent it may do nothing. A release build also treats MuseDive
      * itself as blocked, so Muse cannot change these settings; debug builds keep their test screen in this package.
      */
+    internal fun cancelPendingTurn() {
+        if (!app.status.working.value && app.status.talk.value!=gg.neighbor.musedive.core.cue.TalkPhase.IDLE)
+            talk.cancelCurrent()
+    }
+
     private fun ownerPolicy(): OwnerPolicy {
         val policy = app.prefs.policy.value
         val own = if (BuildConfig.DEBUG) emptySet() else setOf(packageName)
-        return policy.copy(paused = policy.paused || !app.prefs.agreed.value, blockedPackages = policy.blockedPackages + own)
+        return policy.copy(deferUpdates = app.prefs.deferUpdates.value && app.evaluation.testGuard==null, paused = policy.paused || !app.prefs.agreed.value, blockedPackages = policy.blockedPackages + own)
     }
 
     private suspend fun upload(jpeg: ByteArray): String? {
