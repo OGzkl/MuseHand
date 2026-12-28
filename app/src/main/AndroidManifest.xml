@@ -38,7 +38,7 @@
     </queries>
 
     <application
-        android:name=".MuseDiveApp"
+        android:name=".MuseHandApp"
         android:localeConfig="@xml/locales_config"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -75,7 +75,7 @@
             android:launchMode="singleTask"
             android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@style/Theme.MuseDive.Invisible" />
+            android:theme="@style/Theme.MuseHand.Invisible" />
 
         <!-- The Assist gesture's way in. TalkActivity ignores extras from here and acts only for the assistant role. -->
         <activity-alias

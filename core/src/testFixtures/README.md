@@ -3,7 +3,7 @@
 The JVM test fixtures implement the Noise XX responder, Link Control and a loopback REST/WebSocket server.
 Only generated test pairings are used. The control endpoints are described in FakeMuseControl.kt.
 
-With a disposable musedive_api35 emulator on port 5556, run
+With a disposable musehand_api35 emulator on port 5556, run
 `./gradlew :core:fakeMuse` in one terminal and wait for FAKE_MUSE_READY.
 In another terminal with the same JDK, run:
 

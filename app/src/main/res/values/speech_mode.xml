@@ -1,0 +1,18 @@
+<resources>
+    <string name="speech_mode_title">Voice replies</string>
+    <string name="speech_mode_all">All replies</string>
+    <string name="speech_mode_result">Final reply only</string>
+    <string name="speech_mode_silent">Silent</string>
+    <string name="speech_all_hint">Speak every step and reply in order, including repeated actions. Speech can finish after the task.</string>
+    <string name="speech_step">Step %1$d. %2$s</string>
+    <string name="speech_key">Pressing a key</string>
+    <string name="speech_list">Reading the list</string>
+    <string name="speech_home">Going home</string>
+    <string name="speech_back">Going back</string>
+    <string name="speech_screen">Reading the screen</string>
+    <string name="speech_mark">Highlighting the target</string>
+    <string name="speech_status">Checking operation status</string>
+    <string name="speech_result_hint">Read the last nonempty reply after a typed or spoken request. Keep cue sounds.</string>
+    <string name="speech_silent_hint">Mute speech, recording cues and completion sounds. Voice input and text remain available.</string>
+    <string name="quiet_result">Muse task completed (silent)</string>
+</resources>

@@ -5,7 +5,7 @@
         <activity
             android:name=".debug.TestTargetActivity"
             android:exported="false"
-            android:label="MuseDive test target"
+            android:label="MuseHand test target"
             android:windowSoftInputMode="adjustResize" />
     </application>
 </manifest>

@@ -192,7 +192,7 @@ final class Relay: NSObject, CBPeripheralManagerDelegate {
 signal(SIGPIPE, SIG_IGN)
 alarm(300)
 guard CommandLine.arguments.count >= 2, let port = UInt16(CommandLine.arguments[1]) else { fail("Missing forwarded port.") }
-print("Waiting for MuseDive on Android…")
+print("Waiting for MuseHand on Android…")
 fflush(stdout)
 var connection: Pipe?
 while connection == nil {

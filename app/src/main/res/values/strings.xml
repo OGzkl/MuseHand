@@ -129,7 +129,7 @@
 
     <string name="pair_title">Pair with Muse</string>
     <string name="pair_file_title">Import a pairing file</string>
-    <string name="pair_file_body">On a Mac, run Scripts/muse-pair.sh from github.com/notef-neighbor/musedive-iphone with a new output file for this phone. Add the gadget in Muse, then copy the file to this phone and select it below.</string>
+    <string name="pair_file_body">On a Mac, run Scripts/muse-pair.sh from MuseDive for iPhone with a new output file for this phone. Add the gadget in Muse, then copy the file to this phone and select it below.</string>
     <string name="pair_file_warning">Do not reuse an iPhone\'s pairing file: the two phones would keep pushing each other off Muse.</string>
     <string name="pair_import">Choose pairing file</string>
     <string name="pair_checking">Checking with Muse…</string>

@@ -1,5 +1,5 @@
 // node tools/DailyReport.cjs after1 after2 ... (build/stress-<suffix>.log)
-const definitions=require('fs').readFileSync('app/src/androidTest/kotlin/gg/neighbor/musedive/DailyStressTest.kt','utf8').split('"""')[1].split(/\r?\n/)
+const definitions=require('fs').readFileSync('app/src/androidTest/kotlin/gg/ogzkl/musehand/DailyStressTest.kt','utf8').split('"""')[1].split(/\r?\n/)
 if(definitions.length!==50||!process.argv[2]||process.argv.slice(2).some(x=>!/^[-a-zA-Z0-9_]+$/.test(x)))throw Error('Expected 50 definitions and log suffixes')
 {
 const fs=require('fs'),z=require('zlib'),root=process.env.DAILY_REPLAY==='1'?'build/replay50/':'build/after50/'

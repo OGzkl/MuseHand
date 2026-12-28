@@ -13,8 +13,8 @@ Created: 2026-12-16
 | `THIRD_PARTY_NOTICES.md` | Each file ported from the Muse Gadget SDK and its origin; test-vector sources; build-time libraries |
 | `core/src/testFixtures/` | Fake Muse REST and WebSocket server (fake), Link Control (link), Noise responder (muse), emulator instructions |
 | `app/src/debug/res/xml/` | Debug-only loopback network policy for the link test |
-| `mac-relay/` | One-time Mac Bluetooth relay over USB for Muse and MuseDive on the same Android phone |
+| `mac-relay/` | One-time Mac Bluetooth relay over USB for Muse and MuseHand on the same Android phone |
 | `avatar/` | Pixel renderer, native builds and pose tests |
-| `app/src/main/kotlin/gg/neighbor/musedive/ui/theme/` | Instrument palette and shared Compose components |
-| `app/src/test/kotlin/gg/neighbor/musedive/ui/` | Roborazzi captures and interaction tests |
-| `app/src/test/kotlin/gg/neighbor/musedive/ui/home/` | Home state and main key tests |
+| `app/src/main/kotlin/gg/ogzkl/musehand/ui/theme/` | Instrument palette and shared Compose components |
+| `app/src/test/kotlin/gg/ogzkl/musehand/ui/` | Roborazzi captures and interaction tests |
+| `app/src/test/kotlin/gg/ogzkl/musehand/ui/home/` | Home state and main key tests |

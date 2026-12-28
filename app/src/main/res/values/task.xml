@@ -15,4 +15,10 @@
     <string name="end_timeout">The task timed out. Check the last action.</string>
     <string name="end_blocked">Access to the app was blocked. The task ended.</string>
     <string name="end_handoff">This step needs your input. Control is paused.</string>
+    <string name="end_partial">Some steps could not be confirmed. Check the latest reply.</string>
+    <string name="end_recovered">The failed step was retried and verified.</string>
+    <string name="end_unverified">Actions ended. The final result is unverified.</string>
+    <string name="no_route">Route unconfirmed.</string>
+    <string name="no_quote">Price unconfirmed.</string>
+    <string name="no_note">Note contents unconfirmed.</string>
 </resources>

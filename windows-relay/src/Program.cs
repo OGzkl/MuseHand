@@ -4,9 +4,9 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 
-namespace MuseDive {
+namespace MuseHand {
     internal static class Program {
-        const string CancelEvent = @"Local\MuseDiveRelay-Cancel-v1";
+        const string CancelEvent = @"Local\MuseHandRelay-Cancel-v1";
         static void Log(string text) { Console.WriteLine(text); }
         static int Execute(string mode, string targetDevice, CancellationToken stop) {
             if (mode == "--usb-check") {
@@ -47,7 +47,7 @@ namespace MuseDive {
                     usb.Identify();
                     stop.ThrowIfCancellationRequested();
                     usb.Open();
-                    Log("等待手机 MuseDive 启动同机配对。仅在手机操作，切勿向电脑粘贴任何令牌。");
+                    Log("等待手机 MuseHand 启动同机配对。仅在手机操作，切勿向电脑粘贴任何令牌。");
                     using (var client = usb.WaitForPhone(stop))
                     using (var session = new Session(client.GetStream(), stop, Log)) {
                         Log("已收到手机 MD01。");
@@ -63,14 +63,14 @@ namespace MuseDive {
                                 Log("本次配对窗口持续 " + elapsed.ElapsedMilliseconds + " ms。");
                                 if (ble.Failed) Log("本地 GATT 报告异常。");
                             }
-                            Log(saved == Wire.Saved ? "手机已回报验证并保存成功。请在 MuseDive 核对。" :
-                                "手机已明确回报未保存。请在 MuseDive 查看具体原因。");
+                            Log(saved == Wire.Saved ? "手机已回报验证并保存成功。请在 MuseHand 核对。" :
+                                "手机已明确回报未保存。请在 MuseHand 查看具体原因。");
                             stop.WaitHandle.WaitOne(2000);
                         }
                     }
                 }
             } finally {
-                if (!saved.HasValue) Log("没有收到有效的最终回执。是否已保存未知，请以 MuseDive 为准。");
+                if (!saved.HasValue) Log("没有收到有效的最终回执。是否已保存未知，请以 MuseHand 为准。");
                 Log("本次会话结束后请拔线，关闭 USB 调试。");
             }
             if (!usb.Clean || (started && !ble.StopRequested)) return 6;
@@ -79,7 +79,7 @@ namespace MuseDive {
         static int Main(string[] args) {
             Console.OutputEncoding = new UTF8Encoding(false);
             string mode = "";
-            string targetDevice = Environment.GetEnvironmentVariable("MUSEDIVE_DEVICE");
+            string targetDevice = Environment.GetEnvironmentVariable("MUSEHAND_DEVICE");
             if (args.Length == 1) mode = args[0];
             else if (args.Length == 3 && args[1] == "--device" &&
                      Array.IndexOf(new [] { "--pair", "--pair-flag", "--usb-check", "--check-forward" }, args[0]) >= 0) {
@@ -98,12 +98,12 @@ namespace MuseDive {
             }
             if (Array.IndexOf(new [] { "--pair", "--pair-flag", "--usb-check", "--check-forward", "--check-gatt", "--scan-test",
                                      "--check-flag", "--discover", "--discover-flag" }, mode) < 0) {
-                Log("MuseDive Windows Relay   --pair [--device <codename>] | --usb-check | --check-forward | --check-gatt | --scan-test | --cancel");
+                Log("MuseHand Windows Relay   --pair [--device <codename>] | --usb-check | --check-forward | --check-gatt | --scan-test | --cancel");
                 Log("Discovery only: --discover | --discover-flag | --check-flag    Experimental pairing: --pair-flag");
                 Log("在私密环境使用。Ctrl+C 取消。仅在手机输入令牌。");
                 return args.Length == 0 ? 0 : 64;
             }
-            using (var mutex = new Mutex(false, @"Local\MuseDiveRelay-Setup-v1"))
+            using (var mutex = new Mutex(false, @"Local\MuseHandRelay-Setup-v1"))
             using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(300))) {
                 try { if (!mutex.WaitOne(0)) { Log("已有中继运行。"); return 7; } }
                 catch (AbandonedMutexException) { }

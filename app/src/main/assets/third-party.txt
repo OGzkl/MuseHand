@@ -1,6 +1,6 @@
 # Third-party notices
 
-## CN.9.2 offline recognition
+## 9.2 offline recognition
 
 Unmodified model ZIP SHA-256 3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba.
 See LICENSE and the APK assets Apache-2.0.txt and third-party.txt.

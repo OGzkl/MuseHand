@@ -118,7 +118,7 @@
     <string name="state_off">已关闭</string>
     <string name="pair_title">与 Muse 配对</string>
     <string name="pair_file_title">导入配对文件</string>
-    <string name="pair_file_body">在 Mac 上运行 github.com/notef-neighbor/musedive-iphone 中的 Scripts/muse-pair.sh，为这部手机指定新的输出文件。在 Muse 中添加设备，然后将文件复制到这部手机，在下方选择该文件。</string>
+    <string name="pair_file_body">在 Mac 上运行 MuseDive for iPhone 中的 Scripts/muse-pair.sh，为这部手机指定新的输出文件。在 Muse 中添加设备，然后将文件复制到这部手机，在下方选择该文件。</string>
     <string name="pair_file_warning">请勿复用 iPhone 的配对文件，否则两部手机会互相挤下线。</string>
     <string name="pair_import">选择配对文件</string>
     <string name="pair_checking">正在向 Muse 验证…</string>

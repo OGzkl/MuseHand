@@ -1,0 +1,92 @@
+package gg.ogzkl.musehand.core.command
+
+import gg.ogzkl.musehand.core.command.ActionResults.Companion.fail
+import gg.ogzkl.musehand.core.link.GadgetTools
+import gg.ogzkl.musehand.core.plan.PilotPlan.Step
+import gg.ogzkl.musehand.core.plan.PlanExecutor
+import gg.ogzkl.musehand.core.plan.PlanText
+import gg.ogzkl.musehand.core.plan.StructuredPlan
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.serialization.json.*
+
+internal class PlanCommand(
+    private val phone: PhoneActions,
+    private val clock: Clock,
+    private val owner: () -> OwnerPolicy,
+    private val operations: Operations,
+    private val results: ActionResults,
+    private val listener: CommandListener,
+    private val checkTouch: () -> Unit,
+    private val preparation: Preparation? = null,
+    private val memory: VerificationMemory,
+    private val generation: Long,
+    private val onTimes: (List<Long>) -> Unit,
+) {
+    suspend fun run(p: Params, arrived: Long, op: Operations.Entry): JsonObject {
+        val text = p.planText() ?: return fail("phone.run requires plan")
+        val structured = StructuredPlan.looksJson(text)
+        val plan = try {
+            parseDevicePlan(text)
+        } catch (e: PlanText.ParseError) {
+            return fail("invalid plan: ${e.message}")
+        } catch (e: IllegalArgumentException) {
+            return fail("invalid plan: ${e.message}")
+        }
+        val limit = CommandLimits.planLimitMs(GadgetTools.timeoutSeconds("phone.run") ?: 120.0, clock.nowMs() - arrived)
+        val start = clock.nowMs()
+        val previous = operations.prepare(op, text, p.string("resume_from"),
+            if (p.has("resume_from")) operations.tailKey(plan.steps) else null)
+        phone.diagnostics?.mark("plan_steps",plan.steps.size)
+        phone.diagnostics?.mark("plan_format", if (structured) "json" else "text")
+        val suffix = previous != null && previous.planKey != op.planKey
+        val offset = if (suffix) 0 else previous?.completed ?: 0
+        if (p.has("resume_from")) {
+            val checkpoint = previous?.checkpoint
+            if (checkpoint == null || checkpoint.first != generation || checkpoint.second != phone.touchEpoch() ||
+                clock.nowMs() - checkpoint.third !in 0..60_000 || !PlanVerification.canResume(phone, previous, plan, offset))
+                return fail("resume requires matching plan, same window and read-only checks")
+            checkNotNull(previous)
+            op.checkpoint = checkpoint
+            op.completed = offset
+            op.progress = previous.progress.take(offset)
+        }
+        val executor = PlanExecutor(phone, clock, owner, preparation = preparation, onStep = { index, step ->
+            checkTouch()
+            phone.diagnostics?.mark("plan_step",index)
+            val name = when (step) {
+                is Step.Tap, is Step.OptTap, is Step.Ensure -> "phone.tap"
+                is Step.Fill, is Step.Type -> "phone.type"
+                Step.Enter -> "phone.key"
+                is Step.Scroll, is Step.ScrollUntil -> "phone.swipe"
+                is Step.Open, is Step.OpenPage, is Step.OpenUri -> "phone.open"
+                Step.Home -> "phone.home"
+                Step.Back -> "phone.back"
+                else -> "phone.wait"
+            }
+            listener.progress(name, index, plan.steps.size)
+        }, onCompleted = { index, baseline ->
+            op.pkg = phone.activePackage()
+            op.window = phone.windowId()
+            op.baseline = baseline
+            op.progress = op.progress + "ok"
+            op.completed = index
+            op.checkpoint = Triple(generation,phone.touchEpoch(),clock.nowMs())
+        })
+        executor.memory = memory
+        val report = try {
+            executor.run(plan, start + limit, offset, previous?.baseline)
+        } catch (e: CancellationException) {
+            executor.cancel()
+            throw e
+        }
+        preparation?.planEvent(if (report.failedStep==null) "completed" else "replan")
+        onTimes(report.steps.map { it.ms })
+        if (report.failedStep != null) op.progress = op.progress + report.reason.wire
+        if (previous != null && (phone.activePackage() != previous.pkg || phone.windowId() != previous.window))
+            return fail("page changed during recovery")
+        if (report.failedStep != null && report.reason == gg.ogzkl.musehand.core.plan.RunReport.Reason.NOT_SEEN &&
+            op.completed > 0 && op.pkg == phone.activePackage() && op.window == phone.windowId())
+            op.tailKey = operations.tailKey(plan.steps.drop(op.completed))
+        return PlanVerification.finish(results, start, plan, report, executor.checks)
+    }
+}

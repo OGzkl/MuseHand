@@ -1,10 +1,10 @@
-# API reference: the tools MuseDive Android offers Muse
+# API reference: the tools MuseHand Android offers Muse
 
 Created: 2026-12-16
 
-MuseDive has no server of its own. It connects out to the owner's Muse VM as the gadget "MuseDive Android" and
+MuseHand has no server of its own. It connects out to the owner's Muse VM as the gadget "MuseHand Android" and
 registers the tools below (`link.register`, `commands_v2`, defined in
-`core/src/main/kotlin/gg/neighbor/musedive/core/link/GadgetTools.kt`). Muse calls them with `link.invoke`; the phone
+`core/src/main/kotlin/gg/ogzkl/musehand/core/link/GadgetTools.kt`). Muse calls them with `link.invoke`; the phone
 answers with `link.result`.
 
 - **Authentication**: the gadget link itself (Noise XX handshake with the pairing record's node key and access
@@ -20,9 +20,9 @@ answers with `link.result`.
 
 | Error | When |
 |---|---|
-| `Android not ready: turn on MuseDive in Settings > Accessibility` | The accessibility service is off |
+| `Android not ready: turn on MuseHand in Settings > Accessibility` | The accessibility service is off |
 | `paused by the owner` | Pause is on (home screen or notification), or the owner has not agreed to the disclosure |
-| `blocked by the owner's settings` | An app on screen (any window, e.g. either half of a split screen) is on the owner's blocked list. Release builds also treat MuseDive's own screens as blocked. `phone.home`, `phone.back` and `phone.open` still work to leave |
+| `blocked by the owner's settings` | An app on screen (any window, e.g. either half of a split screen) is on the owner's blocked list. Release builds also treat MuseHand's own screens as blocked. `phone.home`, `phone.back` and `phone.open` still work to leave |
 | `another phone action is still running (queue timeout)` | An earlier action did not finish in time |
 | `stopped by the owner` | The owner pressed Stop while the command ran or waited |
 
@@ -121,6 +121,10 @@ Param: `name` (launcher label as shown on this phone, or package name). Payload:
 
 ### `phone.run` (120 s)
 
+Prefer a JSON-encoded string for `plan`. Native JSON arrays and objects with a single `steps` key are accepted by the local parser as well. The advertised string type stays compatible with older Muse sessions. Checks count toward the 16-step limit. See [Android recipes](../skills/musehand-android/SKILL.md).
+
+Executed reports include `total_steps`. On an unverified result, honor `next` and check delivery before retrying. A failed step is zero-based in `failed_step`. Never repeat a submitted action just because its check failed.
+
 Param: `plan`, the `ADVPILOT 1` … `END` plan language of the iPhone (up to 16 steps: `HOME`, `OPEN`, `TAP`, `SEE`,
 `BACK`, `SCROLL UP|DOWN`, `WAIT`, `TYPE`, `ENTER`, alternatives with `|`). Payload: `outcome`, `reason`,
 `failed_step` + action result; failures use the iPhone's `RunReport` texts. Before every step and every look at
@@ -129,6 +133,8 @@ launch), stops it with reason `policy`.
 
 ### `device.health` (15 s)
 
+`guide_only` reports the owner's read-only setting. Recent command metrics include `plan_calls`, `plan_verified_count`, `plan_steps_attempted` and `highlights_shown`. These count local trace entries, not cloud model requests. The default trace window is 30 entries.
+
 Payload: `ready`, `platform: "android"`, `sdk_int`, `accessibility_enabled`, `screen_sharing` (same as
 `accessibility_enabled`, for iPhone-trained prompts), `screenshot_supported`, `ime_access`, `muse_connected`,
 `paused`, `screen_width`, `screen_height`.
@@ -136,6 +142,10 @@ Payload: `ready`, `platform: "android"`, `sdk_int`, `accessibility_enabled`, `sc
 ### `device.guide` (15 s)
 
 Payload: `format: "markdown"`, `guide`: how to see and operate apps on this phone (`core/link/DeviceGuide.kt`).
+
+### `phone.highlight` (15 s)
+
+Use one selector from the current screen. A DSL `ref` requires the matching single-use `observation_id`. An image target uses the original `frame_id`, `image_x` and `image_y`. Prefer unambiguous labels over absolute coordinates. The overlay is click-through. A successful result means the overlay request was accepted, not that the owner clicked. In guide-only mode normal touch invalidates prior commands. Re-observe after the owner acts. Pauses and protected windows still take precedence.
 
 ## Inline assertions (`expect_*`) & extended plans
 

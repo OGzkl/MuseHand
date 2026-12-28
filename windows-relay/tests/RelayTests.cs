@@ -8,7 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace MuseDive {
+namespace MuseHand {
     static class RelayTests {
         static int passed;
         static readonly Action<string> Quiet = s => {};
@@ -53,9 +53,9 @@ namespace MuseDive {
                 if (a == "-d get-serialno" || a == "-t 42 get-serialno") return Serial;
                 if (a == "forward --list")
                     return "OTHER tcp:3333 localabstract:other\n" + (Local == "" ? "" : Owner + " " + Local + " " + Remote);
-                if (a == "-t 42 forward tcp:0 localabstract:gg.neighbor.musedive.setup.v1") {
+                if (a == "-t 42 forward tcp:0 localabstract:gg.ogzkl.musehand.setup.v1") {
                     Local = "tcp:" + Assigned;
-                    Remote = "localabstract:gg.neighbor.musedive.setup.v1";
+                    Remote = "localabstract:gg.ogzkl.musehand.setup.v1";
                     return Assigned;
                 }
                 if (a == "-t 42 forward --remove tcp:" + Assigned) {

@@ -6,4 +6,7 @@
     <string name="prep_high">高性能</string>
     <string name="defer_updates">操作中は対応する更新・評価の案内を後回しにする</string>
     <string name="remember_navigation">確認済みの設定画面の経路を7日間保存（オフで削除）</string>
+    <string name="guide_only">ガイドのみ · Muse が画面を読み、操作位置を示します</string>
+    <string name="voice_correct_hint">タップで停止、長押しで中断して音声で指示を変更</string>
+    <string name="voice_correct_unavailable">音声で変更できません。マイクと Muse の接続を確認してください</string>
 </resources>

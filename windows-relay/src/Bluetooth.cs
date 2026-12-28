@@ -11,7 +11,7 @@ using Windows.Storage.Streams;
 using Adv = Windows.Devices.Bluetooth.GenericAttributeProfile.GattServiceProviderAdvertisementStatus;
 using Props = Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicProperties;
 
-namespace MuseDive {
+namespace MuseHand {
     internal static class Win {
         internal static T Wait<T>(IAsyncOperation<T> op, CancellationToken token) {
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token)) {

@@ -1,0 +1,18 @@
+<resources>
+    <string name="speech_mode_title">音声読み上げ</string>
+    <string name="speech_mode_all">すべて読み上げる</string>
+    <string name="speech_mode_result">結果のみ読み上げる</string>
+    <string name="speech_mode_silent">完全に消音</string>
+    <string name="speech_all_hint">繰り返しを含む各操作と返信を順番に読み上げます。操作後も読み上げが続く場合があります。</string>
+    <string name="speech_step">ステップ%1$d、%2$s</string>
+    <string name="speech_key">キーを押します</string>
+    <string name="speech_list">一覧を読み取ります</string>
+    <string name="speech_home">ホームに戻ります</string>
+    <string name="speech_back">前の画面に戻ります</string>
+    <string name="speech_screen">画面を読み取ります</string>
+    <string name="speech_mark">対象を強調します</string>
+    <string name="speech_status">操作状況を確認します</string>
+    <string name="speech_result_hint">文字入力と音声入力の両方で最後の返信だけを読み上げます。通知音は鳴ります。</string>
+    <string name="speech_silent_hint">読み上げ、録音開始音、完了音を消します。音声入力と文字表示は引き続き使えます。</string>
+    <string name="quiet_result">Muse タスク完了（消音）</string>
+</resources>

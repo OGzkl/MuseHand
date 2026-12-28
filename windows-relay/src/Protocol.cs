@@ -3,11 +3,11 @@ using System;
 using System.IO;
 using System.Threading;
 
-namespace MuseDive {
+namespace MuseHand {
     internal static class Wire {
         internal const int MaxWrite = 8192, MaxPacket = 160;
         internal const int Saved = 0, Failed = 65535;
-        internal const string SocketName = "localabstract:gg.neighbor.musedive.setup.v1";
+        internal const string SocketName = "localabstract:gg.ogzkl.musehand.setup.v1";
         internal static readonly Guid Service = new Guid("7fdd3d1c-38ea-46cf-8b46-314ecf5f240c");
         internal static readonly Guid Rx = new Guid("4d593029-28a2-4a6e-a1f0-3c2d5e8f9b01");
         internal static readonly Guid Tx = new Guid("d75dc4ca-7b2b-4e9c-8f0a-1d2e3f4a5b6c");

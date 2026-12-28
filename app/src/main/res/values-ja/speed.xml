@@ -5,7 +5,14 @@
     <string name="speed_fast">高速</string>
     <string name="speed_slow_hint">従来の待機時間で画像を送信します。</string>
     <string name="speed_default_hint">文字優先。要素がないときに画面を添付します。</string>
-    <string name="speed_fast_hint">待機を短縮し、要求時のみ画面を送信します。</string>
+    <string name="speed_fast_hint">待機時間を短縮します。スマート・高性能モードでは連続して対象が見つからない場合に端末内で文字を認識し、画像は要求時のみ送信します。</string>
+    <string name="speech_pause_title">発話終了までの無音待機（操作速度と独立）</string>
+    <string name="speech_pause_brief">短め</string>
+    <string name="speech_pause_natural">ふつう</string>
+    <string name="speech_pause_patient">長め</string>
+    <string name="speech_pause_brief_hint">約 1.15 秒の無音で送信します。</string>
+    <string name="speech_pause_natural_hint">約 2.0 秒の無音で送信し、言いよどみで途切れにくくします。</string>
+    <string name="speech_pause_patient_hint">約 2.8 秒の無音まで待機し、長い指示でも余裕を持って話せます。</string>
     <string name="speed_trace">間隔には通信、処理、待機時間が含まれます。</string>
     <string name="speed_gap">前の処理から %1$d ms</string>
     <string name="shizuku_title">Shizuku 高速エンジン（任意）</string>

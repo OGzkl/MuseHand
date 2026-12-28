@@ -11,5 +11,5 @@
     android:description="@string/a11y_description"
     android:isAccessibilityTool="false"
     android:notificationTimeout="0"
-    android:settingsActivity="gg.neighbor.musedive.ui.MainActivity"
+    android:settingsActivity="gg.ogzkl.musehand.ui.MainActivity"
     android:summary="@string/a11y_summary" />

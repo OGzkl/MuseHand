@@ -1,0 +1,18 @@
+<resources>
+    <string name="speech_mode_title">语音播报</string>
+    <string name="speech_mode_all">全程播报</string>
+    <string name="speech_mode_result">仅结果播报</string>
+    <string name="speech_mode_silent">完全静音</string>
+    <string name="speech_all_hint">文字和语音指令都按顺序逐步播报，重复动作也会读出。操作较快时，语音可能稍后才播完。</string>
+    <string name="speech_step">第 %1$d 步，%2$s</string>
+    <string name="speech_key">正在按键</string>
+    <string name="speech_list">正在读取列表</string>
+    <string name="speech_home">返回桌面</string>
+    <string name="speech_back">返回上一页</string>
+    <string name="speech_screen">正在读取屏幕</string>
+    <string name="speech_mark">正在标记目标</string>
+    <string name="speech_status">正在查询操作状态</string>
+    <string name="speech_result_hint">文字和语音指令都只在本轮结束后朗读最后一条非空回复。保留提示音。</string>
+    <string name="speech_silent_hint">关闭朗读、录音提示音和完成音。仍可语音输入和查看文字。</string>
+    <string name="quiet_result">Muse 任务完成（静音）</string>
+</resources>

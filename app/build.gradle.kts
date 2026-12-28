@@ -4,17 +4,17 @@ plugins {
 }
 
 android {
-    namespace = "gg.neighbor.musedive"
+    namespace = "gg.ogzkl.musehand"
     compileSdk = 36
     buildToolsVersion = "36.1.0"
 
     defaultConfig {
-        applicationId = "gg.neighbor.musedive.cn"
+        applicationId = "gg.ogzkl.musehand"
         // 26: notification channels, startForegroundService and continued gestures (DESIGN.md "SDK levels").
         minSdk = 26
         targetSdk = 36
-        versionCode = 146
-        versionName = "0.1.2-cn.14.0"
+        versionCode = 165
+        versionName = "15.9"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -80,6 +80,6 @@ dependencies {
 tasks.withType<Test>().configureEach {
     dependsOn(":avatar:buildHostPixel")
     inputs.files(rootProject.fileTree("avatar/build/host"))
-    systemProperty("musedive.avatar.hostLibrary",
+    systemProperty("musehand.avatar.hostLibrary",
         rootProject.file("avatar/build/host/" + System.mapLibraryName("musepixel")).absolutePath)
 }

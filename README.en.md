@@ -1,19 +1,31 @@
 # MuseHand for Android
 
-**CN.14.0 · versionCode 146** · [Changelog](CHANGELOG.md)
+**15.9 · versionCode 165** · [Changelog](CHANGELOG.md)
 
-**Upgrade notice**  CN.14.0 uses the CN.12.4 release key again. CN.12.4 release builds can update directly. If using CN.13.0 or a debug build, export your records and confirm you can pair again before uninstalling. Uninstalling deletes local data and pairing information.
+Full narration numbers every reported step and keeps repeated actions in order. A new request, a pause, a stop or a mode change clears the queue.
+
+Choose All replies, Final reply only (default), or Silent under Details → Voice replies for typed and spoken requests.
+
+Batch calibration excludes system apps, including updated system apps.
+
+The new ID `gg.ogzkl.musehand` installs separately. Pair again and grant permissions in the new app.
+
+Open Details → 批量应用校准 to select apps. Confirm system prompts yourself. Progress tracks verified launches, not permanent permissions.
+
+Enable Guide only in Details to let Muse read the screen and point out controls while you perform the actions. Switching modes interrupts the current task. During a task, hold the floating avatar to interrupt and speak a correction. If the microphone is unavailable, control pauses. Submitted actions cannot be undone. You can share the [Android guide](skills/musehand-android/SKILL.md) with Muse.
+
+**Upgrade notice**  14.0 uses the 12.4 release key again. 12.4 release builds can update directly. If using 13.0 or a debug build, export your records and confirm you can pair again before uninstalling. Uninstalling deletes local data and pairing information.
 
 This release adds continuous page observation, multi-screen list collection and confirmation prompts for sensitive actions. Enable optional session recording and export in Details.
 
 Tap the red-badged avatar to stop and pause control. Resume from Home or Quick Settings. During a task, the accessibility service requests key filtering to detect two Volume Down presses within 450 ms. Key events are not stored or consumed. System volume may change.
 
-Release APKs support ARM64 (arm64-v8a) only. Voice and text requests now go to Muse online. The offline Chinese speech model and local shortcuts have been removed. CN.13.0 uses a different certificate from both CN.12.4 and debug builds. Before uninstalling either build, make sure you can pair again. Uninstalling erases local data.
+Release APKs support ARM64 (arm64-v8a) only. Voice and text requests now go to Muse online. The offline Chinese speech model and local shortcuts have been removed. 13.0 uses a different certificate from both 12.4 and debug builds. Before uninstalling either build, make sure you can pair again. Uninstalling erases local data.
 
 [简体中文](README.md) · [日本語](README.ja.md)
 
 Talk to Muse and let it use your Android phone. MuseHand registers the phone with your own Muse as a gadget
-("MuseDive Android") and carries out Muse's `phone.*` commands through an Android accessibility service: it reads
+("MuseHand Android") and carries out Muse's `phone.*` commands through an Android accessibility service: it reads
 the on-screen text, taps, swipes, types (Japanese and emoji included) and opens apps.
 
 **[Get MuseHand for Android on GitHub Releases](https://github.com/OGzkl/MuseHand/releases)** · [Design](docs/DESIGN.md) · [Tools](docs/API-REFERENCE.md)
@@ -95,12 +107,12 @@ SSH and ADB can give broad control over a computer and phone. Only use devices y
 ### Pairing file
 
 The pairing script lives in MuseDive for iPhone's repository,
-[github.com/notef-neighbor/musedive-iphone](https://github.com/notef-neighbor/musedive-iphone). It needs a Mac
+`musedive-iphone`. It needs a Mac
 with Bluetooth and `swiftc` (Xcode or the Xcode Command Line Tools: `xcode-select --install`). In a clone of that
 repository:
 
 ```sh
-git clone https://github.com/notef-neighbor/musedive-iphone.git && cd musedive-iphone
+cd /path/to/musedive-iphone
 bash Scripts/muse-pair.sh --token-file /path/to/sdk-token --out ~/muse-pairing-android.json
 ```
 

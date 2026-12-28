@@ -5,7 +5,7 @@ int live_background(int, int);
 void live_render(const muse_pose_t *);
 uint16_t live_cell(int, int);
 
-#define JNI_METHOD(name) Java_gg_neighbor_musedive_avatar_MusePixel_##name
+#define JNI_METHOD(name) Java_gg_ogzkl_musehand_avatar_MusePixel_##name
 
 JNIEXPORT jboolean JNICALL JNI_METHOD(nativeAvailable)(JNIEnv *env, jclass cls) {
     return JNI_TRUE;

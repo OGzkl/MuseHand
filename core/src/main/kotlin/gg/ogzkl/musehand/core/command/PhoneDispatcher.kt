@@ -1,0 +1,319 @@
+// Copyright 2026 notef
+// SPDX-License-Identifier: Apache-2.0
+
+package gg.ogzkl.musehand.core.command
+
+import gg.ogzkl.musehand.core.command.ActionResults.Companion.fail
+import gg.ogzkl.musehand.core.link.GadgetTools
+import gg.ogzkl.musehand.core.link.LinkResult
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+
+/**
+ * Carries out Muse's `phone.*`, `camera.capture` and `device.health` calls on [phone], one at a time in arrival
+ * order, and answers with the iPhone's result shapes. `device.guide` is answered by the session itself.
+ */
+class PhoneDispatcher(
+    phone: PhoneActions,
+    private val clock: Clock,
+    private val owner: () -> OwnerPolicy = { OwnerPolicy() },
+    museConnected: () -> Boolean = { true },
+    upload: suspend (ByteArray) -> String? = { null },
+    private val listener: CommandListener = CommandListener.None,
+    val trace: CommandTrace = CommandTrace(),
+    private val gate: CommandGate = CommandGate(),
+    private val preparation: Preparation? = null,
+    private val onHandoff: (() -> Unit)? = null,
+) {
+    private val device = phone; private class StalePage : RuntimeException()
+    private var allowPreview = false; private val reads = ReadPolicy(device, clock, preparation)
+    private var readMs = 0L; private var screenReads = 0; private var settleMs = 0L; private var uploadMs = 0L
+    private var capture = CaptureStats(); private var steps = emptyList<Long>()
+    private val operations = Operations(); private var active: Operations.Entry? = null
+    private var epoch = 0L; private var inspected: Triple<String?, Int, Long>? = null
+    private fun stamp() = Triple(device.activePackage(), device.windowId(), if (device.strictFreshness) device.lastEventMs() else 0L)
+    private val pendingSync = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val syncVersion = java.util.concurrent.atomic.AtomicLong()
+    private val steeringVersion = java.util.concurrent.atomic.AtomicLong(0L)
+    private val steered = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var steeringAtStart = 0L; private var touchAtStart = 0L; private var lastScreen: ScreenSnapshot? = null
+    private var hadImage = false; private var lastScope: String? = null
+
+    fun steeringRevision(): Long = steeringVersion.get()
+    fun markReplyLost(scope: String, operationId: String) = operations.markReplyLost(scope, operationId)
+    fun requireResync() { preparation?.cancel(); pendingSync.set(true) }
+    fun steer() { steeringVersion.incrementAndGet(); steered.set(true); requireResync(); stopAll() }
+
+    private fun checkTouch() { if (device.touchEpoch() != touchAtStart) throw HumanRequired("owner_touch") }
+
+    private fun resetObservations() {
+        verificationMemory.clear()
+        screens.icons = null
+        frames.clear(); history.clear(); results.clearDsl()
+        results.feedback.reset(); results.navigation.clear(); results.regions.clear()
+        (device as? PageObserver)?.forget()
+    }
+    private suspend fun resync(command: String): JsonObject {
+        resetObservations()
+        notAllowed("phone.screen")?.let { return it }
+        val read = screens.screen(Params(JsonObject(mapOf("include_image" to JsonPrimitive(false),
+            "upload" to JsonPrimitive(false), "ocr" to JsonPrimitive(false)))))
+        val payload = read["payload"] as? JsonObject ?: return read
+        checkTouch()
+        if (epoch != gate.generation || "observation_id" !in payload || payload["tree_complete"] != JsonPrimitive(true))
+            return fail("resync incomplete; read screen again")
+        pendingSync.set(false)
+        // Reject queued work without invalidating the observation just issued.
+        syncVersion.incrementAndGet()
+        val steerExtra = if (steered.getAndSet(false)) mapOf("steering_realigned" to JsonPrimitive(true), "steering_revision" to JsonPrimitive(steeringVersion.get())) else emptyMap()
+        val fresh = JsonObject(payload + mapOf("resynced" to JsonPrimitive(true), "require_replan" to JsonPrimitive(true), "previous_actions_invalid" to JsonPrimitive(true)) + steerExtra)
+        return if (command == "phone.screen") LinkResult.ok(fresh)
+            else fail("resynced; command not executed, replan", fresh)
+    }
+
+    private fun guardWindow() {
+        if (onHandoff != null && ScreenSafety.privateWindow(device.visiblePackages(), device.activePackage()))
+            throw HumanRequired("private_window")
+    }
+
+    private suspend fun beforeInput() {
+        checkTouch()
+        val entry = active ?: throw InputStopped()
+        if (epoch != gate.generation || notAllowed(entry.command) != null) throw InputStopped()
+        guardWindow()
+        if (onHandoff != null && inspected != stamp()) {
+            // A new window must not inherit the coordinates authorized by an earlier observation.
+            if (entry.command == "phone.tap") throw InputStopped()
+            if (entry.command !in setOf("phone.home", "phone.back", "phone.open") &&
+                (phone.snapshot() == null || inspected != stamp())) throw InputStopped()
+            if (epoch != gate.generation || notAllowed(entry.command) != null) throw InputStopped()
+        }
+        checkTouch()
+        device.controlLight(true)
+        entry.attempted = true
+    }
+    private val phone: PhoneActions = object : CheckedInputs(device, ::beforeInput) {
+        override suspend fun tap(x: Double, y: Double, kind: TapKind, target: ScreenItem?): String? {
+            checkTouch()
+            val snap = lastScreen
+            if (active?.command=="phone.tap" && (device as? PageObserver)?.accepts(target)==false)
+                throw StalePage()
+            if (target != null && snap != null) {
+                ConsistencyAudit.check(this, frames, snap, target, results.feedback.retrying(), hadImage)
+                hadImage = false
+            }
+            val yellow = if (snap != null) ScreenSafety.yellowAction(target) else null
+            if (yellow != null && snap != null) {
+                when (device.confirmAction(yellow, snap.packageName)) {
+                    false -> throw OwnerDeclined(yellow)
+                    true -> { touchAtStart = device.touchEpoch(); if (epoch != gate.generation || owner().paused || device.activePackage() != snap.packageName) throw InputStopped(); inspected = stamp() }
+                    null -> Unit
+                }
+            }
+            if (snap != null && !results.feedback.allowTap(snap, target, x, y)) throw DuplicateSubmit()
+            return super.tap(x, y, kind, target)
+        }
+        override suspend fun snapshot(): ScreenSnapshot? {
+            val start = clock.nowMs()
+            guardWindow()
+            val before = stamp()
+            screenReads++
+            val snap = try { (if (allowPreview && screenReads==1 && !pendingSync.get()) device.preview() else null) ?: device.snapshot() } finally { readMs += clock.nowMs() - start }
+            if (onHandoff != null && snap != null) {
+                snap.checkSafety()
+                inspected = before.takeIf { !snap.incomplete && before == stamp() }
+            }
+            lastScreen = snap
+            return snap
+        }
+        override suspend fun focusedField(): TextField? {
+            guardWindow()
+            return device.focusedField()?.also { if (onHandoff != null && it.password) throw HumanRequired("password_field") }
+        }
+        override suspend fun screenshot(request: ShotRequest): Screenshot {
+            guardWindow()
+            return capture.capture(device, request, clock)
+        }
+    }
+    private class DuplicateSubmit : Exception()
+
+    private val frames = VisualFrame(this.phone, clock, gate, owner)
+    private val history = DeltaHistory(clock)
+    private val results = ActionResults(this.phone, clock, owner, frames, history) { settleMs += it }
+    private var foldCache = ScreenText.FoldCache(enabled = false)
+    private val actions = ActionCommands(this.phone, clock, results, owner, frames) { _, items, label ->
+        foldCache.exactMatches(items, listOf(label))
+    }
+    private val typing = TypeCommand(this.phone, clock, results, actions)
+    private val screens = ScreenCommands(this.phone, results, owner, museConnected, frames, clock, history, trace) { bytes ->
+        val start = clock.nowMs()
+        try { upload(bytes) } finally { uploadMs += clock.nowMs() - start }
+    }
+    private val policy = ExecutionPolicy(this.phone, owner, ::requireResync)
+    private val verificationMemory = VerificationMemory()
+    private val router = MuseCommandRouter(this.phone, clock, owner, screens, actions, typing, results, frames,
+        plan = { PlanCommand(this.phone, clock, owner, operations, results, listener, ::checkTouch, preparation, verificationMemory, epoch) { steps = it } },
+        active = { active },
+    )
+    @Volatile private var running: Deferred<JsonObject>? = null
+    @Volatile private var stopping = false
+
+    suspend fun handle(command: String, params: JsonObject) = handlePaired("local", command, params)
+
+    suspend fun handlePaired(scope: String, command: String, params: JsonObject): JsonObject {
+        if (command == "device.health") return screens.health()
+        if (command !in GadgetTools.names) return fail("unknown command: $command")
+        val generation = gate.generation
+        if (command !in GadgetTools.mutations && command != "phone.operation")
+            return dispatch(command, params, null, generation, scope)
+        notAllowed(command)?.let { return JsonObject(it + ("payload" to JsonObject(mapOf(
+            "delivery" to JsonPrimitive("not_sent"), "status" to JsonPrimitive("blocked"))))) }
+        var cached: JsonObject? = null
+        val op = operations.begin(scope, command, params) { cached = it } ?: return checkNotNull(cached)
+        try {
+            return checkNotNull(op.finish(dispatch(command, params, op, generation, scope)))
+        } finally {
+            if (op.state == "in_flight") op.finish(null)
+        }
+    }
+
+    private suspend fun dispatch(command: String, params: JsonObject, op: Operations.Entry?, generation: Long, scope: String): JsonObject {
+        val arrived = clock.nowMs()
+        val version = syncVersion.get()
+        val steering = steeringVersion.get()
+        val touch = device.touchEpoch()
+        val ticket = gate.reserve(CommandLimits.queueLimitMs(GadgetTools.timeoutSeconds(command), command))
+        return listener.tracked(command, params) { record ->
+            execute(command, params, op, generation, scope, arrived, version, steering, touch, ticket, record)
+        }
+    }
+
+    private suspend fun execute(command: String, params: JsonObject, op: Operations.Entry?, generation: Long,
+        scope: String, arrived: Long, version: Long, steering: Long, touch: Long, ticket: CommandGate.Ticket,
+        record: (CommandTrace.Entry) -> Unit): JsonObject {
+        if (!gate.enter(ticket)) {
+            return done(record, command, arrived, fail("another phone action is still running (queue timeout)"))
+        }
+        val queue = clock.nowMs() - arrived
+        steeringAtStart = steering
+        touchAtStart = touch
+        lastScreen = null
+        active = op; device.diagnostics?.reset(generation)
+        if (lastScope != scope || pendingSync.get()) reads.reset()
+        if (lastScope != scope) {
+            preparation?.cancel()
+            resetObservations()
+            lastScope = scope
+        }
+        preparation?.arrive(command)
+        foldCache = ScreenText.FoldCache(preparation?.textCacheEnabled() ?: true)
+        results.foldCache = foldCache
+        results.response = Params(params); results.compiled = preparation?.compile(results.response)
+        results.messageStart = device.messageSequence()
+        results.feedback.begin(command, params, clock.nowMs())
+        inspected = null
+        epoch = generation
+        readMs = 0; screenReads = 0; settleMs = 0; capture = CaptureStats(); uploadMs = 0; steps = emptyList()
+        if (command != "phone.screen" || params.isNotEmpty() || pendingSync.get()) screens.icons = null
+        allowPreview = reads.prepare(command, params, pendingSync.get(), screens)
+        try {
+            val result = try {
+                hadImage = command in setOf("phone.tap", "phone.type", "phone.run") && frames.hasFreshImage()
+                if (steering != steeringVersion.get()) fail("interrupted by user steering", mapOf("steering_interrupted" to JsonPrimitive(true), "steering_revision" to JsonPrimitive(steeringVersion.get())))
+                else if (generation != gate.generation || version != syncVersion.get()) fail("stale command")
+                else notAllowed(command) ?: stoppable {
+                    if (!(command in setOf("phone.tap", "phone.highlight") && "frame_id" in params) &&
+                        !(command in setOf("phone.tap", "phone.type", "phone.highlight") && "observation_id" in params))
+                        frames.clear(keepSignature = command in setOf("phone.swipe", "phone.key", "phone.back", "phone.home", "phone.open"))
+                    checkTouch()
+                    guardWindow()
+                    if (pendingSync.get()) resync(command) else {
+                        listener.progress(command, 0, 0)
+                        router.perform(command, Params(params), arrived).also { checkTouch() }
+                    }
+                }
+            } catch (risk: HumanRequired) {
+                device.diagnostics?.mark("handoff_source", risk.source)
+                requireResync()
+                gate.expireAll()
+                frames.clear()
+                history.clear()
+                onHandoff?.invoke()
+                fail("human_required", mapOf("requires_human" to JsonPrimitive(true)))
+            } catch (_: OwnerDeclined) { frames.clear(); history.clear(); fail("owner declined sensitive action", mapOf("owner_declined" to JsonPrimitive(true), "risk_tier" to JsonPrimitive("yellow"), "next" to JsonPrimitive("ask_owner_or_adjust_plan")))
+            } catch (_: DuplicateSubmit) {
+                frames.clear()
+                history.clear()
+                fail("duplicate submit; verify previous result", mapOf(
+                    "next" to JsonPrimitive("verify_only_do_not_resubmit"),
+                    "loop_warning" to JsonPrimitive("duplicate_submit")))
+            } catch (conflict: AuditBlocked) {
+                frames.clear()
+                history.clear()
+                conflict.result()
+            } catch (_: StalePage) {
+                fail("stale observation; read screen again")
+            } catch (_: InputStopped) {
+                fail("input stopped by owner or session change")
+            }
+            val response = reads.finished(command, result, generation == gate.generation, params)
+            device.diagnostics?.mark("input_attempted", op?.attempted == true)
+            device.diagnostics?.mark("generation_changed", generation != gate.generation)
+            if (result["ok"]==JsonPrimitive(true) && generation==gate.generation && !owner().paused)
+                preparation?.prepare(lastScreen?.let(owner()::readable),generation,touchAtStart)
+            else preparation?.cancel()
+            val needsFollowup = ObservationFeedback.needsFollowup(command, response)
+            (device as? PageObserver)?.completed(command,result["ok"]==JsonPrimitive(true),op?.attempted==true,needsFollowup)
+            return done(record, command, arrived, response, queue)
+        } finally {
+            if (op?.attempted == true) device.controlLight(false, generation != gate.generation)
+            foldCache.clear(); results.foldCache = null
+            lastScreen = null; results.compiled = null
+            active = null
+            gate.leave()
+        }
+    }
+
+    /** The owner pressed Stop: the running command ends and the waiting ones are dropped. */
+    fun stopAll() { preparation?.cancel()
+        device.controlLight(false, immediate = true)
+        stopping = true
+        gate.expireAll()
+        running?.cancel()
+    }
+
+    /** Muse went away: what waits in line would run for no one. */
+    fun museGone() { preparation?.cancel()
+        gate.expireAll()
+        device.controlLight(false, immediate = true)
+    }
+
+    private fun done(record: (CommandTrace.Entry) -> Unit, command: String, arrived: Long, result: JsonObject, queue: Long? = null): JsonObject {
+        val entry = recordResult(result, command, arrived, clock.nowMs(), queue, trace, readMs, settleMs,
+            capture.imageMs, uploadMs, steps, capture.visionMs, screenReads, capture.captures, capture.encodes, capture.imageBytes, device.diagnostics?.snapshot().orEmpty())
+        record(entry)
+        return result
+    }
+
+    private fun notAllowed(command: String) = policy.notAllowed(command)
+
+    private suspend fun stoppable(work: suspend () -> JsonObject): JsonObject = coroutineScope {
+        stopping = false
+        val job = async { work() }
+        running = job
+        try {
+            job.await()
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive || !stopping) throw e
+            if (steeringAtStart != steeringVersion.get()) fail("interrupted by user steering", mapOf("steering_interrupted" to JsonPrimitive(true), "steering_revision" to JsonPrimitive(steeringVersion.get())))
+            else if (pendingSync.get() && device.touchEpoch() != touchAtStart)
+                fail("human_required", mapOf("requires_human" to JsonPrimitive(true)))
+            else fail("stopped by the owner")
+        } finally {
+            running = null
+        }
+    }
+
+    companion object { const val NOT_READY = "Android not ready: turn on MuseHand in Settings > Accessibility" }
+}

@@ -15,4 +15,10 @@
     <string name="end_timeout">タイムアウトしました。最後の操作をご確認ください。</string>
     <string name="end_blocked">アプリへのアクセスが禁止されています。操作を終了しました。</string>
     <string name="end_handoff">手動の確認が必要です。操作を一時停止しました。</string>
+    <string name="end_partial">一部の操作を確認できませんでした。最新の返答を確認してください。</string>
+    <string name="end_recovered">失敗した操作を再試行し、結果を確認しました。</string>
+    <string name="end_unverified">操作が終了しました。最終結果は未確認です。</string>
+    <string name="no_route">経路は未確認です。</string>
+    <string name="no_quote">価格は未確認です。</string>
+    <string name="no_note">メモの内容は未確認です。</string>
 </resources>

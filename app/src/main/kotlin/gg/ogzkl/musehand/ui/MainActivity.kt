@@ -1,0 +1,91 @@
+// Copyright 2026 notef
+// SPDX-License-Identifier: Apache-2.0
+
+package gg.ogzkl.musehand.ui
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import gg.ogzkl.musehand.museHand
+import gg.ogzkl.musehand.ui.theme.MuseHandTheme
+
+/** The app's one activity: setup until the essentials are done, then home, details and pairing. */
+class MainActivity : ComponentActivity() {
+    /** Bumped on every resume, so screens re-read the live setup state after a trip to Settings. */
+    private val resumes = mutableIntStateOf(0)
+
+    override fun attachBaseContext(newBase: android.content.Context) = super.attachBaseContext(Language.wrap(newBase))
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContent {
+            MuseHandTheme {
+                Root(resumes.intValue)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumes.intValue++
+        museHand.status.appInFront.value = true
+    }
+
+    override fun onPause() {
+        museHand.status.appInFront.value = false
+        super.onPause()
+    }
+}
+
+enum class Screen { SETUP, HOME, DETAILS, PAIRING }
+
+@Composable
+private fun Root(resumes: Int) {
+    val context = LocalContext.current
+    val holder = rememberSaveableStateHolder()
+    val paired by context.museHand.pairing.paired.collectAsState()
+    var refresh by remember { mutableIntStateOf(0) }
+    val connected by gg.ogzkl.musehand.a11y.PilotAccessibilityService.connected.collectAsState()
+    val setup = remember(resumes, refresh, connected) { SetupState.read(context) }.copy(paired = paired)
+    // During a package update Android may rebind accessibility after the first composition.
+    // A returning owner can resume setup from Home without replaying the welcome page.
+    var screen by rememberSaveable { mutableStateOf(
+        if (setup.agreed && (paired || context.museHand.prefs.setupStep == null)) Screen.HOME else Screen.SETUP
+    ) }
+    var returnTo by rememberSaveable { mutableStateOf(Screen.HOME) }
+    BackHandler(enabled = screen == Screen.DETAILS || screen == Screen.PAIRING) {
+        screen = if (screen == Screen.PAIRING) returnTo else Screen.HOME
+    }
+    val openPair = {
+        returnTo = screen
+        screen = Screen.PAIRING
+    }
+    when (screen) {
+        Screen.SETUP -> holder.SaveableStateProvider("guide") {
+            Onboarding(resumes, onPair = openPair, onDone = {
+                context.museHand.prefs.setupStep = null
+                holder.removeState("guide")
+                refresh++
+                screen = Screen.HOME
+            })
+        }
+        Screen.HOME -> HomeScreen(setup, onDetails = { screen = Screen.DETAILS },
+            onSetup = { screen = Screen.SETUP }, onPair = openPair)
+        Screen.DETAILS -> DetailsScreen(setup, onBack = { screen = Screen.HOME },
+            onPair = openPair, onSetup = { screen = Screen.SETUP })
+        Screen.PAIRING -> PairingScreen(onBack = { screen = returnTo })
+    }
+}

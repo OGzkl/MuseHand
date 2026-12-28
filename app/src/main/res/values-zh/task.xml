@@ -15,4 +15,10 @@
     <string name="end_timeout">等待响应超时，操作已结束。请检查最后一步是否生效。</string>
     <string name="end_blocked">目标应用禁止访问，本次操作已结束。</string>
     <string name="end_handoff">当前步骤需要你亲自确认，操作已暂停，请接管手机。</string>
+    <string name="end_partial">已完成部分操作，仍有步骤未能确认。请查看本次回复。</string>
+    <string name="end_recovered">之前失败的步骤已重试并通过验证。</string>
+    <string name="end_unverified">操作已结束，最终结果尚未核实。</string>
+    <string name="no_route">未核实地图路线。</string>
+    <string name="no_quote">未核实商品报价。</string>
+    <string name="no_note">未核实笔记内容。</string>
 </resources>

@@ -40,6 +40,6 @@ tasks.test {
 
 tasks.register<JavaExec>("fakeMuse") {
     classpath = sourceSets["testFixtures"].runtimeClasspath
-    mainClass.set("gg.neighbor.musedive.core.fake.FakeMuseMainKt")
+    mainClass.set("gg.ogzkl.musehand.core.fake.FakeMuseMainKt")
     args("18556")
 }

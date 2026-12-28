@@ -10,7 +10,7 @@
 | 02 | 当前请求收到明确终态且无在途调用时允许提前结束。其余继续使用约 4 秒静默窗，检测到工具仍在运行会延长等待，单次等候有上限。 | VoiceTurn |
 | 03 | 同一个解析器处理 ACK 前缓冲、去重后的最终回复和明确绑定的独立完成事件。独立事件名 turn.complete 或 turn_complete 仍需布尔标志、匹配的 noteId、已完成回复。需实测生产端是否发送。 | MuseChatTurn、AdaptiveExecutionTest |
 | 04 | 取消使当前及排队操作失效，恢复前先同步页面。现有工具消息没有可靠请求归属时，无法保证甄别同步之后才到达的旧云端指令。 | TalkController、CommandGate、PhoneDispatcher |
-| 05 | 日常策略与自动日志独立，手动实验仍支持 SHADOW。 | MuseDiveApp.preparationMode |
+| 05 | 日常策略与自动日志独立，手动实验仍支持 SHADOW。 | MuseHandApp.preparationMode |
 | 06 | 四种日常策略持久化，和动作等待速度分别设置。 | AppPrefs、DetailsScreen |
 | 07 | 语音时长、确认、首指令、回复、收尾、设备效应、输入恢复按任务归属写入。中断、未收到 ACK 或未恢复时可能缺少相应观测值。 | Evaluation |
 | 08 | 参数请求数和实际观测字段分开汇总。复用次数不等于节省时长，收益需要配对测量。 | SessionMetrics.cjs |
@@ -59,4 +59,4 @@
 
 在项目根目录运行 `node tools/SessionMetrics.cjs 导出记录.jsonl`，多个文件按参数顺序分别输出。保留重试，不将未标注任务当作业务成功。未结束的批次没有 stop 事件时，丢失计数只能反映已知部分。完整 JSONL 可能含私人信息，请仅本地保管。
 
-设备对照测试使用 `-e rounds 3 -e class gg.neighbor.musedive.AdaptiveDeviceTest,gg.neighbor.musedive.EvaluationDeviceTest`。旧场景测试额外支持 `-e prep BASELINE` 或 `-e prep AUTO`。同一对照中应固定设备、应用版本、联网条件、初始页面、任务和授权配置，分别报告有效场景、重试、无法执行和人工接管。
+设备对照测试使用 `-e rounds 3 -e class gg.ogzkl.musehand.AdaptiveDeviceTest,gg.ogzkl.musehand.EvaluationDeviceTest`。旧场景测试额外支持 `-e prep BASELINE` 或 `-e prep AUTO`。同一对照中应固定设备、应用版本、联网条件、初始页面、任务和授权配置，分别报告有效场景、重试、无法执行和人工接管。

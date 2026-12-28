@@ -5,7 +5,14 @@
     <string name="speed_fast">Fast</string>
     <string name="speed_slow_hint">Original timing. Screen reads include and upload images by default.</string>
     <string name="speed_default_hint">Prefer text. Include an image when no nodes are found.</string>
-    <string name="speed_fast_hint">Shorter waits. Images only on request. Switch to Auto for slow pages.</string>
+    <string name="speed_fast_hint">Shorter waits. Smart and high performance modes can use local OCR after repeated misses. Images are sent only on request.</string>
+    <string name="speech_pause_title">Speech pause before sending</string>
+    <string name="speech_pause_brief">Brief</string>
+    <string name="speech_pause_natural">Natural</string>
+    <string name="speech_pause_patient">Patient</string>
+    <string name="speech_pause_brief_hint">Sends after ~1.15 s of silence (independent of action speed).</string>
+    <string name="speech_pause_natural_hint">Sends after ~2.0 s of silence, giving room to pause mid-sentence.</string>
+    <string name="speech_pause_patient_hint">Waits ~2.8 s of silence for longer multi-step instructions.</string>
     <string name="speed_trace">Duration includes local queueing. Gaps include network, processing and idle time.</string>
     <string name="speed_gap">Gap before command: %1$d ms</string>
     <string name="shizuku_title">Shizuku acceleration (optional)</string>

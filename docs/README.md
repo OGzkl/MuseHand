@@ -2,7 +2,7 @@
 
 Created: 2026-12-16
 
-Purpose: design and reference documents for MuseDive for Android.
+Purpose: design and reference documents for MuseHand for Android.
 
 | File | Contents |
 |---|---|

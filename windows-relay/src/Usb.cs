@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace MuseDive {
+namespace MuseHand {
     internal interface IAdb { string Run(string arguments); bool LocalOnly(int port); }
 
     internal sealed class Adb : IAdb {

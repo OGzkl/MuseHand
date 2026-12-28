@@ -1,12 +1,12 @@
-# MuseDive for Android: design
+# MuseHand for Android: design
 
 Design notes from 2026-12-16. See the [setup guide](../README.md) for current pairing options and controls.
 
-MuseDive for Android lets the owner talk to Muse (Meta's AI) and have Muse operate the phone. The phone registers
+MuseHand for Android lets the owner talk to Muse (Meta's AI) and have Muse operate the phone. The phone registers
 with the owner's Muse VM as a **Muse gadget** (Muse Gadget SDK protocol, Noise XX over WebSocket), exposes the same
 `phone.*` tools as MuseDive for iPhone, and carries them out **directly through an AccessibilityService** (no ESP32
 HID board, no OCR). Reference implementation: MuseDive for iPhone
-([github.com/notef-neighbor/musedive-iphone](https://github.com/notef-neighbor/musedive-iphone)).
+(`musedive-iphone`).
 
 Contents: 1 Goals · 2 Architecture · 3 Modules · 4 Protocol port · 5 Gadget link · 6 Commands · 7 Accessibility
 service · 8 Talking · 9 Cues · 10 Pairing · 11 Onboarding · 12 Service and reconnection · 13 SDK levels ·
@@ -15,7 +15,7 @@ service · 8 Talking · 9 Cues · 10 Pairing · 11 Onboarding · 12 Service and 
 ## 1. Goals and non-goals
 
 Goals
-- Muse sees this phone as **"MuseDive Android"** and can call the same tools, with the same names and parameters, as
+- Muse sees this phone as **"MuseHand Android"** and can call the same tools, with the same names and parameters, as
   on the iPhone, so the instructions written for MuseDive for iPhone keep working.
 - Reading the screen and acting on it are exact (the accessibility tree gives texts and bounds; gestures and node
   actions need no pointer calibration), so Japanese, emoji and multi-line text are typed in one step.
@@ -72,7 +72,7 @@ adapts Android APIs to core's interfaces.
 Package plan (files stay around 300 lines; iOS's 1,066-line `MuseNoise.swift` becomes several files). The
 file-by-file lists, kept current, are in [core/README.md](../core/README.md) and [app/README.md](../app/README.md).
 
-`core` — `gg.neighbor.musedive.core`
+`core` — `gg.ogzkl.musehand.core`
 - `muse/` `MuseProto.kt` (varint and field helpers), `MuseEnvelopes.kt` (Header, ApplicationRequest/Response,
   BodyChunk, Reset, ServiceFrame, ServiceRequest/Response), `MuseNoiseFrame.kt` (chunk split and reassembly),
   `MuseCipherState.kt` (CipherState, SymmetricState), `MuseNoiseHandshake.kt` (XX initiator and test responder),
@@ -96,7 +96,7 @@ file-by-file lists, kept current, are in [core/README.md](../core/README.md) and
 - `plan/` `PilotPlan.kt`, `PlanText.kt`, `PlanExecutor.kt`, `RunReport.kt`.
 - `cue/` `WorkCue.kt` (with `TalkPhase` and `TalkPress`), `FinishNotice.kt`.
 
-`app` — `gg.neighbor.musedive`
+`app` — `gg.ogzkl.musehand`
 - `a11y/` `PilotAccessibilityService.kt`, `ScreenTreeReader.kt`, `GestureDriver.kt`, `TextEntry.kt`,
   `GlobalKeys.kt`, `AppLauncher.kt`, `Screenshotter.kt`, `AccessibilityPhone.kt` (implements core's
   `PhoneActions`).
@@ -109,7 +109,7 @@ file-by-file lists, kept current, are in [core/README.md](../core/README.md) and
 - `cue/` `Notifications.kt` (channels), `WorkNotifier.kt`, `Tones.kt`.
 - `ui/` `MainActivity.kt`, `Onboarding.kt`, `HomeScreen.kt`, `DetailsScreen.kt`, `PairingScreen.kt`,
   `SetupState.kt`, `Widgets.kt` (Compose).
-- `AppPrefs.kt` (pause, blocked apps, disclosure, "should run"), `MuseDiveApp.kt` (shared status).
+- `AppPrefs.kt` (pause, blocked apps, disclosure, "should run"), `MuseHandApp.kt` (shared status).
 
 ## 4. Muse protocol port
 
@@ -151,7 +151,7 @@ Test vectors to reuse (copied with their attribution header, as `Tests/MuseProto
 
 Licensing: every ported file starts with the same header as its Swift source, adapted:
 `Portions translated from the Muse Gadget SDK (<paths>, commit 6a1630e), Copyright (c) Meta Platforms, Inc. and
-affiliates. Licensed under the Apache License, Version 2.0. Modified for MuseDive for Android. See NOTICE and
+affiliates. Licensed under the Apache License, Version 2.0. Modified for MuseHand for Android. See NOTICE and
 THIRD_PARTY_NOTICES.md.` Our own files carry `Copyright 2026 notef` and `SPDX-License-Identifier: Apache-2.0`.
 `NOTICE` names the SDK; `THIRD_PARTY_NOTICES.md` (added with the first ported file) lists each Kotlin file and its
 Swift/SDK origin. Nothing from ESP32 iPhone Agent (MIT) is needed on Android.
@@ -167,9 +167,9 @@ Same sequence as `MuseBridge.connectionLoop` and `ActiveNoiseSession.run`:
 3. `wss://<noiseHost>/v1/noise?vm_id=<sessionId>` with `Authorization: Bearer <vm_auth_token>`; 4 MiB messages;
    OkHttp `pingInterval(20 s)` replaces the Swift ping task.
 4. Noise XX (initiator), then `POST /api/gadget/control` on service `gadget` as an open stream.
-5. `link.register` with `node_id`, `display_name: "MuseDive Android"`, `platform: "linux"` (the value the iPhone
-   port uses and Muse accepts; see Risks), `version`, `device_family: "gadget"`, `model_id: "musedive-android"`,
-   `metadata.model_name: "MuseDive Android"`, `is_wakeup_supported: false`, `commands_v2` (section 6).
+5. `link.register` with `node_id`, `display_name: "MuseHand Android"`, `platform: "linux"` (the value the iPhone
+   port uses and Muse accepts; see Risks), `version`, `device_family: "gadget"`, `model_id: "musehand-android"`,
+   `metadata.model_name: "MuseHand Android"`, `is_wakeup_supported: false`, `commands_v2` (section 6).
 6. Loop: `link.invoke` → dispatcher → `link.result` (`ok`, `payload` or `error`). `device.guide` is answered in the
    session. Results over 256 KiB drop `data_base64` and set `image_omitted: "exceeded_256kb_budget"`.
    Invokes are reserved in arrival order before the next frame is read (iOS uses `Task.immediate`; Kotlin uses
@@ -178,7 +178,7 @@ Same sequence as `MuseBridge.connectionLoop` and `ActiveNoiseSession.run`:
    20 s, reset to 2 s on success or when a new network comes up (`ConnectivityManager.NetworkCallback`).
 
 Side streams on the same session: `POST /fs/upload` (multipart, 8 s wait) for screen JPEGs, and the voice turn's
-`/chat/subscribe` + `/chat/stream` (section 8). `User-Agent: musedive-android/<versionName>`.
+`/chat/subscribe` + `/chat/stream` (section 8). `User-Agent: musehand-android/<versionName>`.
 
 ## 6. Commands
 
@@ -206,7 +206,7 @@ Descriptions are rewritten for Android where the iOS text names iOS mechanics (H
   `PhoneCommand.queueLimit(timeout, command)` with an Android table of longest runs, and is dropped if Muse
   disconnects while it waits (`another phone action is still running (queue timeout)`).
 - **Not ready**: when the accessibility service is off, every `phone.*` and `camera.capture` call fails with
-  `Android not ready: turn on MuseDive in Settings > Accessibility` and `device.health` says why.
+  `Android not ready: turn on MuseHand in Settings > Accessibility` and `device.health` says why.
 
 ### 6.2 Tool table
 
@@ -283,14 +283,14 @@ core's `PhoneActions` interface, so it is tested with fakes.
   `notificationTimeout` 100 ms. Events time the settle wait. A PayPay window-state event triggers disableSelf() and stops the link. Event text is never read.
 - Flags: `flagRetrieveInteractiveWindows`, `flagIncludeNotImportantViews`, `flagRequestAccessibilityButton`,
   `flagInputMethodEditor` (API 33). Capabilities: `canRetrieveWindowContent`, `canPerformGestures`,
-  `canTakeScreenshot` (API 30). `isAccessibilityTool="false"` (MuseDive is not an assistive tool for disabilities,
+  `canTakeScreenshot` (API 30). `isAccessibilityTool="false"` (MuseHand is not an assistive tool for disabilities,
   and must say so on Play).
 - `android:description` and `android:summary` restate the disclosure of section 11.
 
 ### 7.2 What it reads
 
 Only when a Muse command needs it: the windows returned by `getWindows()` (applications, system UI such as the
-notification shade, dialogs), including MuseDive's own windows (as built: so Muse can see and use them, and the
+notification shade, dialogs), including MuseHand's own windows (as built: so Muse can see and use them, and the
 debug test target in the same package stays readable), skipping accessibility overlays and the keyboard window (reported only as
 `keyboard_visible`). Per node: `text`, else `contentDescription`; for empty editable fields the hint text
 (`hint: true`); `getBoundsInScreen` clipped to its window and the display; state flags in 6.1. Zero-size,
@@ -308,7 +308,7 @@ control budget. Screenshots only when `phone.screen` asks for an image or `camer
   text, typed text, app names or coordinates. Release builds log nothing else.
 - Windows with `FLAG_SECURE`: the system already blocks screenshots (we return `image_unavailable:
   secure_window`). The accessibility tree of a secure window is still readable and Android gives no flag to detect
-  it, so the owner can list apps MuseDive must never read or act in (`Settings → Blocked apps`); commands on such
+  it, so the owner can list apps MuseHand must never read or act in (`Settings → Blocked apps`); commands on such
   a screen fail with `blocked by the owner's settings`. Suggested defaults during onboarding: the device's password
   manager and banking apps the owner picks.
 - A "Pause" switch (home screen and notification action) makes every command fail with
@@ -327,7 +327,7 @@ control budget. Screenshots only when `phone.screen` asks for an image or `camer
 | **Accessibility button / shortcut** (optional) | The Android counterpart of the AssistiveTouch round button: always on screen, works over any app, needs no extra permission | `AccessibilityButtonController` callback in `PilotAccessibilityService` (API 26; floating button on gesture navigation, nav-bar button otherwise; the owner may choose the volume-key shortcut instead) |
 | **MUSE Quick Settings tile** | Show or hide the avatar without starting a voice turn or stopping the link | `TalkTileService`; `StatusBarManager.requestAddTileService` offers it in onboarding (API 33) |
 | **Notification action "Talk"** | Always present while ready | Action on the foreground-service notification |
-| **Assist app** (optional) | Long-press power/home, familiar | The exported `AssistEntry` alias of `TalkActivity` handles `android.intent.action.ASSIST` (it acts only while MuseDive holds the assistant role and the link has not been quit); the owner picks MuseDive in Settings → Default apps → Digital assistant (the assistant role cannot be requested by dialog). Whether an `ACTION_ASSIST` activity alone qualifies is checked on the emulator first; if a full `VoiceInteractionService` is required, this trigger moves to a later milestone. |
+| **Assist app** (optional) | Long-press power/home, familiar | The exported `AssistEntry` alias of `TalkActivity` handles `android.intent.action.ASSIST` (it acts only while MuseHand holds the assistant role and the link has not been quit); the owner picks MuseHand in Settings → Default apps → Digital assistant (the assistant role cannot be requested by dialog). Whether an `ACTION_ASSIST` activity alone qualifies is checked on the emulator first; if a full `VoiceInteractionService` is required, this trigger moves to a later milestone. |
 
 Press rules follow the iPhone's round button (it stays on the current screen, one press): idle → start
 listening; listening → send now; Muse working → start another turn ("say more"), without stopping Muse's work;
@@ -368,7 +368,7 @@ one-line message):
 - Job finished → the ongoing notice is replaced by a result notification on a sound channel: title "Muse" with
   Muse's last reply when it said something after its last job, else "Done ✓" / 「できたよ ✓」 or "Stopped ✕" /
   「とまったよ ✕」, body "Muse finished on your phone" / 「Muse の操作がおわりました」. Never 「完了」.
-- MuseDive in the foreground → in-app banner and sound instead of a notification. While listening → no cue.
+- MuseHand in the foreground → in-app banner and sound instead of a notification. While listening → no cue.
 - Channels: `talk` (low, silent, ongoing), `result` (default importance, short sound), `link` (min, the
   foreground-service notification). Strings in `values/` and `values-ja/`.
 
@@ -416,7 +416,7 @@ tested with the v5 vectors.
 One screen per step, each skippable later from Settings; progress is computed from live state (as iOS
 `SetupProgress`), not stored flags.
 
-1. **Welcome**: what MuseDive does, in two sentences.
+1. **Welcome**: what MuseHand does, in two sentences.
 2. **Disclosure (Google Play prominent disclosure)**, shown before any settings screen: what is collected (text
    and positions of what is on screen, screenshots when Muse asks, text you ask it to type), why (so Muse can do
    what you ask on your phone), where it goes (only your own Muse, only for the command that needs it; nothing is
@@ -494,7 +494,7 @@ Deliberately not used: AppCompat, Hilt/Dagger, Retrofit, Room, Firebase or any a
 ## 16. Open risks
 
 1. **Google Play policy**: the Accessibility API policy requires the prominent disclosure (planned) and, in recent
-   versions, forbids using the API to autonomously initiate, plan and execute actions. MuseDive acts on the owner's
+   versions, forbids using the API to autonomously initiate, plan and execute actions. MuseHand acts on the owner's
    spoken request, but review may still refuse it. Plan for GitHub releases/sideloading first; check the policy
    text before any Play submission.
 2. **Restricted settings** on sideloaded installs (Android 13+) add a confusing step; covered in onboarding.

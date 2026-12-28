@@ -5,7 +5,7 @@ Created: 2026-12-16
 Purpose: everything that can be decided without Android, in plain Kotlin on the JVM, so it is unit-tested on a
 Mac with `./gradlew :core:test`. No `android.*` imports (`NoAndroidImportsTest` checks this).
 
-Package `gg.neighbor.musedive.core` (see `docs/DESIGN.md` sections 3 to 5):
+Package `gg.ogzkl.musehand.core` (see `docs/DESIGN.md` sections 3 to 5):
 
 | Path | Contents |
 |---|---|

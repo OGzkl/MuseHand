@@ -1,12 +1,12 @@
 # Third-party notices
 
-## CN.10 bundled Chinese OCR
+## 10 bundled Chinese OCR
 
 Google ML Kit Text Recognition, com.google.mlkit:text-recognition-chinese:16.0.1.
 https://developers.google.com/ml-kit/vision/text-recognition/v2/android
 https://developers.google.com/ml-kit/terms
 
-## CN.9.2 offline recognition
+## 9.2 offline recognition
 
 Vosk Android 0.3.75 and vosk-model-small-cn-0.22 by Alpha Cephei, Apache License 2.0.
 https://github.com/alphacep/vosk-api and https://alphacephei.com/vosk/models

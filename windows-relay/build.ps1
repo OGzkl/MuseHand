@@ -20,10 +20,10 @@ $src = (Get-ChildItem "$PSScriptRoot\src\*.cs").FullName
 $out = "$PSScriptRoot\bin"
 New-Item -ItemType Directory -Force $out | Out-Null
 function Build-RelayBinary($Name, $Entry, $Files) {
-    & $Compiler /nologo /platform:x64 /optimize+ /deterministic+ /warnaserror+ /codepage:65001 "/main:MuseDive.$Entry" "/out:$out\$Name.exe" @refs @Files
+    & $Compiler /nologo /platform:x64 /optimize+ /deterministic+ /warnaserror+ /codepage:65001 "/main:MuseHand.$Entry" "/out:$out\$Name.exe" @refs @Files
     if ($LASTEXITCODE) { throw "Compilation failed: $Name" }
 }
-Build-RelayBinary MuseDiveRelay Program $src
+Build-RelayBinary MuseHandRelay Program $src
 if ($Test) {
     Build-RelayBinary RelayTests RelayTests ($src + "$PSScriptRoot\tests\RelayTests.cs")
     & "$out\RelayTests.exe"

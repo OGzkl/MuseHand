@@ -129,7 +129,7 @@
 
     <string name="pair_title">Muse とペアリング</string>
     <string name="pair_file_title">ペアリングファイルを読み込む</string>
-    <string name="pair_file_body">Mac で github.com/notef-neighbor/musedive-iphone の Scripts/muse-pair.sh を、このスマホ用の新しい出力ファイルを指定して実行します。Muse でガジェットを追加し、できたファイルをスマホにコピーして下のボタンで選びます。</string>
+    <string name="pair_file_body">Mac で MuseDive for iPhone の Scripts/muse-pair.sh を、このスマホ用の新しい出力ファイルを指定して実行します。Muse でガジェットを追加し、できたファイルをスマホにコピーして下のボタンで選びます。</string>
     <string name="pair_file_warning">iPhone のペアリングファイルを使い回さないでください。2 台が Muse の登録を取り合ってしまいます。</string>
     <string name="pair_import">ペアリングファイルを選ぶ</string>
     <string name="pair_checking">Muse に確認しています…</string>

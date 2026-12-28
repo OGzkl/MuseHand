@@ -5,7 +5,14 @@
     <string name="speed_fast">极速</string>
     <string name="speed_slow_hint">使用原有等待时间，读取屏幕时默认返回截图并上传副本。</string>
     <string name="speed_default_hint">优先读取文字，找不到节点时附带截图。仅在明确请求时单独上传。</string>
-    <string name="speed_fast_hint">缩短等待，仅在明确请求时截图。页面加载慢或漏点时请切回均衡。</string>
+    <string name="speed_fast_hint">缩短等待。智能或高性能策略下，连续定位失败时可在本机识别文字，图片仅按请求发送。</string>
+    <string name="speech_pause_title">说话停顿判定（独立于操作速度）</string>
+    <string name="speech_pause_brief">简短</string>
+    <string name="speech_pause_natural">自然</string>
+    <string name="speech_pause_patient">充分</string>
+    <string name="speech_pause_brief_hint">约 1.15 秒静音即发送，适合短指令快节奏交互。</string>
+    <string name="speech_pause_natural_hint">约 2.0 秒静音再发送，兼顾思考停顿且不拖慢 AI 操作。</string>
+    <string name="speech_pause_patient_hint">约 2.8 秒静音再发送，适合较长或带停顿的多步口述。</string>
     <string name="speed_trace">耗时包含本机排队。间隔包含网络、云端处理及空闲时间。</string>
     <string name="speed_gap">与上一条指令间隔 %1$d 毫秒</string>
     <string name="shizuku_title">Shizuku 极速引擎（可选）</string>

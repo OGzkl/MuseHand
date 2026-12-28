@@ -6,11 +6,11 @@ Purpose: the Android app. It adapts Android APIs (accessibility service, foregro
 notifications) to the interfaces in `core` and holds the UI. UI text is English in `res/values/strings.xml` with
 the Japanese translation in `res/values-ja/strings.xml`.
 
-Package `gg.neighbor.musedive` under `src/main/kotlin/gg/neighbor/musedive/`:
+Package `gg.ogzkl.musehand` under `src/main/kotlin/gg/ogzkl/musehand/`:
 
 | Path | Contents |
 |---|---|
-| `MuseDiveApp.kt` | `Application`: shared prefs, pairing store and live status (link, talk, banner, command trace) |
+| `MuseHandApp.kt` | `Application`: shared prefs, pairing store and live status (link, talk, banner, command trace) |
 | `AppPrefs.kt` | Pause, blocked apps, disclosure agreement, "should run" flag |
 | `a11y/PilotAccessibilityService.kt` | The accessibility service: event times for settling, accessibility button → talk, link restart after reboot |
 | `a11y/AccessibilityPhone.kt` | Implements core's `PhoneActions` with the pieces below |
