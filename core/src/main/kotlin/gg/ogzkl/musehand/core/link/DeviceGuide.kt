@@ -21,7 +21,7 @@ object DeviceGuide {
         2. **Tools:**
            - Use phone.open(page=...) for Settings, uri+package for approved routes. Verify foreground_only, follow next.
            - Pass `expect_text`, `expect_gone` or `expect_package` on `phone.tap`/`type`/`swipe`/`open`/`back`/`key` for inline `expect_matched`.
-           - Known steps: phone.run (max 16), end with see. Prefer receipt=auto for single verified actions. JSON string $example. Localize. Use plan_hint only if requested.
+           - phone.run (16 steps): static mode for fixed targets only. Verify results. JSON string $example. Localize. Use plan_hint only if requested.
            - Recipes: open(name) → see(label), fill(label,text) → enter → see(label) for safe search, SCROLL_UNTIL on known lists. Reobserve unknowns. Never replay completed_steps.
         3. **Targets:**
            - Without a ref use unique exact `label`, `handle` (from `detailed=true` + `observation_id`), or `resource_id`. For dp coordinates or `index`, include a fresh `observation_id`.

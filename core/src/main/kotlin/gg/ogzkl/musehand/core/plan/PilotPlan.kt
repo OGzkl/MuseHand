@@ -8,7 +8,10 @@ import gg.ogzkl.musehand.core.command.SystemPage
 import java.text.BreakIterator
 
 /** A short script for the phone: each step is carried out and checked on the screen before the next one starts. */
-data class PilotPlan(val steps: List<Step>) {
+data class PilotPlan(val steps: List<Step>, val mode: PlanMode = PlanMode.DYNAMIC) {
+    /** DYNAMIC keeps the conservative per-step settle and recovery; STATIC relaxes timing for known, fixed sequences. */
+    enum class PlanMode { DYNAMIC, STATIC }
+
     enum class Direction { DOWN, UP }
 
     sealed class Step {

@@ -9,6 +9,7 @@ import gg.ogzkl.musehand.core.plan.PilotPlan.Direction
 import gg.ogzkl.musehand.core.plan.PilotPlan.Step
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -38,16 +39,36 @@ internal object StructuredPlan {
         val array = when (root) {
             is JsonArray -> root
             is JsonObject -> {
-                val unknownRoot = root.keys.firstOrNull { it != "steps" }
+                val unknownRoot = root.keys.firstOrNull { it != "steps" && it != "mode" }
                 if (unknownRoot != null) throw IllegalArgumentException("unknown plan key: $unknownRoot")
                 root["steps"] as? JsonArray ?: throw IllegalArgumentException("missing steps array")
             }
             else -> throw IllegalArgumentException("expected steps array")
         }
         if (array.isEmpty()) throw IllegalArgumentException("empty plan")
-        require(array.size <= PilotPlan.MAX_STEPS) { "too many steps (max ${PilotPlan.MAX_STEPS})" }
+        fun modeOf(raw: JsonElement?): PilotPlan.PlanMode = when {
+            raw == null -> PilotPlan.PlanMode.DYNAMIC
+            raw is JsonPrimitive && raw.isString -> when (raw.contentOrNull?.trim()?.lowercase()) {
+                "dynamic" -> PilotPlan.PlanMode.DYNAMIC
+                "static" -> PilotPlan.PlanMode.STATIC
+                else -> throw IllegalArgumentException("unknown mode: ${raw.content} (expected \"static\" or \"dynamic\")")
+            }
+            else -> throw IllegalArgumentException("mode must be a string")
+        }
+        var mode = modeOf((root as? JsonObject)?.get("mode"))
+        // {"mode":"static"} may also lead the bare array as a marker before the steps; it is metadata, not a step.
+        val leadsWithMarker = (array.firstOrNull() as? JsonObject)
+            ?.takeIf { it.containsKey("mode") && !it.containsKey("action") }
+        if (leadsWithMarker != null) {
+            require(root is JsonArray) { "mode marker only allowed in bare array" }
+            val unknownMarker = leadsWithMarker.keys.firstOrNull { it != "mode" }
+            if (unknownMarker != null) throw IllegalArgumentException("step 1: unknown key: $unknownMarker")
+            mode = modeOf(leadsWithMarker["mode"])
+        }
+        val stepEntries = if (leadsWithMarker != null) array.drop(1) else array
+        require(stepEntries.size <= PilotPlan.MAX_STEPS) { "too many steps (max ${PilotPlan.MAX_STEPS})" }
         val steps = mutableListOf<Step>()
-        array.forEachIndexed { idx, entry ->
+        stepEntries.forEachIndexed { idx, entry ->
             val original = entry as? JsonObject ?: throw IllegalArgumentException("step ${idx + 1}: must be an object")
             val obj=PlanCompatibility.normalize(original,idx)
             val action = trimmedStr(obj, "action")?.lowercase() ?: throw IllegalArgumentException("step ${idx + 1}: missing action")
@@ -149,7 +170,7 @@ internal object StructuredPlan {
                 steps += Step.ExpectGone(listOf(guard))
             }
         }
-        return PilotPlan(steps).also(PlanValidator::validate)
+        return PilotPlan(steps, mode).also(PlanValidator::validate)
     }
 
     private fun requireAllowedKeys(obj: JsonObject, allowed: Set<String>, idx: Int) {

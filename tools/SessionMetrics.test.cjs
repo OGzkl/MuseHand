@@ -1,6 +1,11 @@
 const {test}=require('node:test')
 test('structural adoption distinguishes retries, partial plans and delay',()=>{
   const review=require('./BatchReview.cjs')
+  const marker=sample(['Fill','Enter','See'])
+  Object.assign(marker.details.get(3),{requested_action_3:'see',plan_mode:'STATIC',static_fast:'1'})
+  const metrics=review([marker],v=>v.length)
+  assert.equal(metrics.structuralMatches.direct,1)
+  assert.equal(metrics.modes.STATIC.fastSteps,1)
   function sample(actions,delay=0) {
     return {sequence:[{call:1,at:10},...(delay?[{call:2,at:15,name:'phone.screen'}]:[]),{call:3,name:'phone.run',at:20+delay}],
       batchCandidates:new Map([[1,'search_fill']]),recommendations:new Map([[1,new Set(['run'])]]),

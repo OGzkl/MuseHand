@@ -62,7 +62,14 @@ object PlanText {
         val lines = planLines(text)
         val header = lines.firstOrNull() ?: throw ParseError(0, Reason.EMPTY)
         if (header.word != HEADER_WORD) throw header.error(Reason.MISSING_HEADER)
-        if (header.argument != VERSION) throw header.error(Reason.UNSUPPORTED_VERSION)
+        val headerTokens = header.argument.split(' ').map { it.trim() }.filter { it.isNotEmpty() }
+        if (headerTokens.firstOrNull() != VERSION) throw header.error(Reason.UNSUPPORTED_VERSION)
+        val mode = when (headerTokens.getOrNull(1)?.lowercase()) {
+            null -> PilotPlan.PlanMode.DYNAMIC
+            "static" -> PilotPlan.PlanMode.STATIC
+            else -> throw header.error(Reason.UNSUPPORTED_VERSION)
+        }
+        if (headerTokens.size > 2) throw header.error(Reason.UNSUPPORTED_VERSION)
         val steps = mutableListOf<Step>()
         var ended = false
         for (line in lines.drop(1)) {
@@ -77,7 +84,7 @@ object PlanText {
         if (!ended) throw ParseError(0, Reason.MISSING_END)
         if (steps.isEmpty()) throw ParseError(0, Reason.EMPTY)
         if (steps.size > PilotPlan.MAX_STEPS) throw ParseError(0, Reason.TOO_MANY_STEPS)
-        return PilotPlan(steps).also {
+        return PilotPlan(steps, mode).also {
             try { PlanValidator.validate(it) } catch (_:IllegalArgumentException) { throw ParseError(0,Reason.NOT_TYPEABLE) }
         }
     }
@@ -222,7 +229,8 @@ object PlanText {
     }
 
     private fun canonicalLines(plan: PilotPlan): List<String> =
-        listOf("${HEADER_WORD.uppercase()} $VERSION") + plan.steps.map(::canonicalLine) + END_WORD.uppercase()
+        listOf("${HEADER_WORD.uppercase()} $VERSION" + if (plan.mode == PilotPlan.PlanMode.STATIC) " STATIC" else "") +
+            plan.steps.map(::canonicalLine) + END_WORD.uppercase()
 
     private fun canonicalLine(step: Step): String = when (step) {
         Step.Home -> written(Verb.HOME)

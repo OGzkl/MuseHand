@@ -8,7 +8,7 @@ internal object PlanAudit {
         if(d==null) return
         val parsed=if(raw.length<=32768) runCatching { Json.parseToJsonElement(raw) }.getOrNull() else null
         val array=(if(parsed is JsonObject) parsed["steps"] else parsed) as? JsonArray
-        array?.take(16)?.forEachIndexed { i,entry ->
+        array?.drop(if(parsed is JsonArray && (array.firstOrNull() as? JsonObject)?.keys==setOf("mode")) 1 else 0)?.take(16)?.forEachIndexed { i,entry ->
             val obj=entry as? JsonObject ?: return@forEachIndexed
             d.mark("requested_action_$i",PlanCompatibility.action(obj))
             if(runCatching { PlanCompatibility.normalize(obj,i)!=obj }.getOrDefault(false)) d.mark("plan_normalized",true)

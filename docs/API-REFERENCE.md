@@ -121,6 +121,10 @@ Param: `name` (launcher label as shown on this phone, or package name). Payload:
 
 ### `phone.run` (120 s)
 
+The default is dynamic. For fixed operations, encode `{"mode":"static","steps":[{"action":"fill","label":"search box","text":"Orion"},{"action":"enter"},{"action":"see","label":"Orion"}]}` as the plan string. Text plans may start with `ADVPILOT 1 STATIC`. A bare array can begin with a standalone `{"mode":"static"}` marker. Use only one mode declaration. The marker is metadata outside the 16-step limit.
+
+Use explicit FILL targets in static plans. TYPE is rejected and ENTER requires an immediately preceding verified search FILL. A static TAP followed by a pre-existing SEE label is rejected. Use a new result specific to the intended effect. A successful field readback does not prove persistence. Unknown screens, changing lists and optional dialogs should use dynamic plans. Never replay completed steps after a failed check.
+
 Prefer a JSON-encoded string for `plan`. Native JSON arrays and objects with a single `steps` key are accepted by the local parser as well. The advertised string type stays compatible with older Muse sessions. Checks count toward the 16-step limit. See [Android recipes](../skills/musehand-android/SKILL.md).
 
 Executed reports include `total_steps`. On an unverified result, honor `next` and check delivery before retrying. A failed step is zero-based in `failed_step`. Never repeat a submitted action just because its check failed.

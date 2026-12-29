@@ -1,8 +1,8 @@
 # MuseHand for Android
 
-**15.10 · versionCode 166** · [Changelog](CHANGELOG.md)
+**15.11 · versionCode 167** · [Changelog](CHANGELOG.md)
 
-> **Back up before upgrading from 15.9.** The signing certificate changed in 15.10. Export your records first because uninstalling clears local app data. Uninstall 15.9, install 15.10, then pair again and grant permissions.
+> **Back up before upgrading from 15.9.** The signing certificate changed in 15.10. Export your records first because uninstalling clears local app data. Uninstall 15.9, install 15.11, then pair again and grant permissions.
 
 Full narration numbers every reported step and keeps repeated actions in order. A new request, a pause, a stop or a mode change clears the queue.
 

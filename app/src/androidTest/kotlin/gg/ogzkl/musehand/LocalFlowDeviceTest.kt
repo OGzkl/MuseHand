@@ -170,6 +170,7 @@ class LocalFlowDeviceTest {
         val args=buildJsonObject {
             put("operation_id","local-multi")
             put("plan",buildJsonArray {
+                add(buildJsonObject { put("mode","static") })
                 for((label,value) in listOf("note title" to "影片","note body" to body))
                     add(buildJsonObject { put("action","fill");put("label",label);put("text",value) })
             }.toString())

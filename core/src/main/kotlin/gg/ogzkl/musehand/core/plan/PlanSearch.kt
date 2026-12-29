@@ -42,7 +42,8 @@ internal class PlanSearch(private val phone:PhoneActions,private val clock:Clock
         phone.diagnostics?.mark("local_stage","filled")
         pending=e to text
     }
-    suspend fun enter():Boolean {
+    suspend fun enter(bound:Boolean=false):Boolean {
+        if(bound && pending==null) return false
         val (e,text)=pending ?: return phone.enter(typer.focused() ?: throw PlanExecutor.Stop(RunReport.Reason.INPUT_FAILED))!=null
         clear()
         val field=flow.confirmed(e,text) ?: return false

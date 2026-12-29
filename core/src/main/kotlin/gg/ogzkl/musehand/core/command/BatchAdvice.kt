@@ -112,10 +112,11 @@ internal class BatchAdvice {
     }
     private fun recommend(plan:JsonArray,kind:String,key:String,now:Long,out:MutableMap<String,JsonElement>,d:InputDiagnostics?):Boolean {
         if(key==offered && now-issued in 0..11999) { d?.mark("batch_skip","cooldown");return true }
-        if(runCatching { parseDevicePlan(plan.toString()) }.isFailure) { d?.mark("batch_skip","invalid");return false }
+        val encoded=if(kind=="form_fill" || key.endsWith("/same_page")) buildJsonObject { put("mode","static");put("steps",plan) }.toString() else plan.toString()
+        if(runCatching { parseDevicePlan(encoded) }.isFailure) { d?.mark("batch_skip","invalid");return false }
         offered=key;issued=now
         out["plan_hint"]=buildJsonObject {
-            put("command","phone.run");put("only_if_requested",true);put("plan",plan.toString())
+            put("command","phone.run");put("only_if_requested",true);put("plan",encoded)
             put("actions",if(kind=="search_fill") "fill,enter,see" else "fill,fill")
             put("use_when","goal and values match; run once instead of separate calls")
             if(key.endsWith("/same_page")) put("separate_tap_required",false)

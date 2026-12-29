@@ -49,6 +49,7 @@ class PlanExecutor(
 
     internal var memory = VerificationMemory()
     internal lateinit var checks: PlanChecks
+    private val path=StaticPath(phone,clock)
     private var readOnlyTail = false
 
     fun cancel() { cancelled = true }
@@ -69,6 +70,8 @@ class PlanExecutor(
                 val started = clock.nowMs()
                 val reason = try {
                     check()
+                    if(index==startAt) path.start(plan)
+                    path.before(index)
                     onStep(index + 1, step)
                     if (step!=Step.Enter) search.clear()
                     if (step !is Step.Fill && step !is Step.See && step !is Step.Wait) form.reset()
@@ -94,7 +97,6 @@ class PlanExecutor(
             foldCache.clear()
         }
     }
-
     private suspend fun perform(step: Step, next: Step?) {
         when (step) {
             Step.Home -> home()
@@ -116,10 +118,9 @@ class PlanExecutor(
                 typer.type(field, step.text, TypeMethod.chain(null, phone.readiness().imeAccess)!!, clear = false).committed
             }
             is Step.Fill -> fill(step.labels, step.text)
-            Step.Enter -> act { search.enter() }
+            Step.Enter -> act { search.enter(path.active) }
         }
     }
-
     private suspend fun home() {
         val start = clock.nowMs()
         if (!phone.global(GlobalAction.HOME)) throw Stop(Reason.INPUT_FAILED)
@@ -145,7 +146,6 @@ class PlanExecutor(
         if (!phone.openRoute(route, uri)) throw Stop(Reason.APP_NOT_OPENED)
         verifyWindow(start, tuning.openMs, Reason.APP_NOT_OPENED) { it == route.pkg }; confirmed()
     }
-
     private suspend fun fill(labels: List<String>, text: String) {
         var found = emptyList<ScreenItem>()
         var local=false
@@ -157,6 +157,7 @@ class PlanExecutor(
         baseline = TreeSignature.of(shown)
         if(local) { form.reset();search.fill(shown,text,remaining(),::check) }
         else if(form.write(shown,found,text,remaining(),::check)) { confirmed();return }
+        else if(path.active) path.stop("unverified_field")
         else fillTarget(phone, clock, typer, text, shown, found, phone.windowId(), tuning.pollMs, ::remaining, ::check)
         unchecked = true
     }
@@ -202,7 +203,6 @@ class PlanExecutor(
         } ?: throw Stop(Reason.NOT_SEEN)
         confirmed()
     }
-
     private suspend fun tap(labels: List<String>, next: Step?) {
         val lookup=PlanLookup(phone,ahead,labels)
         val expected = next as? Step.See
@@ -213,12 +213,10 @@ class PlanExecutor(
         val shownEvent = matchedEvent
         val spots = found.map { it.centerX.toInt() to it.centerY.toInt() }.distinct()
         if (spots.size > 1) throw Stop(Reason.LABEL_AMBIGUOUS)
-        // Skip a redundant second full-tree read when no event, window, or package change occurred since shown.
         val fresh = if (phone.lastEventMs() == shownEvent && phone.windowId() == window &&
             phone.activePackage() == shown.packageName) {
             shown
         } else {
-            // A transient empty tree during a redraw is safe to read again. Never replay input.
             waitFor(minOf(600L, tuning.loadMs)) {
                 if (it.packageName != shown.packageName) throw Stop(Reason.POLICY)
                 lookup.candidates(it).isNotEmpty()
@@ -235,12 +233,19 @@ class PlanExecutor(
             TargetResolver.Result.PolicyBlocked -> throw Stop(Reason.POLICY)
         }
         if (phone.strictFreshness && matchedEvent!=phone.lastEventMs()) throw Stop(Reason.POLICY)
+        path.confirm(fresh,target,next)
         val signature = TreeSignature.of(fresh)
         if (!visited.add(Triple(signature, target.centerX.toInt(), target.centerY.toInt()))) throw Stop(Reason.NO_EFFECT)
         baseline = signature
         check()
         val start = clock.nowMs()
         phone.tap(target.centerX, target.centerY, TapKind.Single, target) ?: throw Stop(Reason.INPUT_FAILED)
+        if(path.active && remaining()<=150) throw Stop(Reason.DEADLINE)
+        if(path.active && path.ready(fresh,next,window,start,::check,::snapshot)) {
+            PlanGuards.guardAppSwitch(phone,owner,fresh.packageName,next)
+            unchecked=true
+            return
+        }
         var stableObserved: ObservedSnapshot? = null
         if (expected != null && (phone.speed != ActionSpeed.STABLE || (preparation?.depth() ?: 0) > 0)) {
             val quiet = minOf(phone.speed.quietMs, remaining())
@@ -266,12 +271,10 @@ class PlanExecutor(
         }
         unchecked = true
     }
-
     private suspend fun scrollUntil(labels: List<String>) {
         scrollUntilTarget(phone, clock, labels, MAX_SCROLL_UNTIL, ::check, ::snapshot) { scroll(PilotPlan.Direction.DOWN) }
         confirmed()
     }
-
     private suspend fun see(labels: List<String>, waiting: Boolean = false) {
         val interval = when (phone.speed) {
             ActionSpeed.STABLE -> tuning.pollMs
@@ -285,7 +288,6 @@ class PlanExecutor(
         search.reset()
         confirmed()
     }
-
     private suspend fun expectGone(labels: List<String>) {
         waitFor(minOf(tuning.seeMs, remaining())) { ahead.match(it, labels, phone.activePackage(), foldCache).isEmpty() } ?: throw Stop(Reason.NOT_SEEN)
         confirmed()
@@ -304,7 +306,6 @@ class PlanExecutor(
         if (!action()) throw Stop(Reason.INPUT_FAILED)
         Settle.waitForQuiet(phone, clock, start, verified); unchecked = true
     }
-
     private suspend fun scroll(direction: PilotPlan.Direction): Boolean {
         val forward = direction == PilotPlan.Direction.DOWN
         if (phone.scroll(forward)) return true
@@ -312,10 +313,8 @@ class PlanExecutor(
         val (from, to) = SwipeGeometry.direction(if (forward) "down" else "up", snap.width, snap.height) ?: return false
         return phone.swipe(from.x, from.y, to.x, to.y, SwipeGeometry.durationMs(null))
     }
-
     private suspend fun verifyWindow(start: Long, timeout: Long, failure: Reason, matches: (String) -> Boolean) =
         verifyTargetWindow(phone, clock, start, timeout, tuning.pollMs, failure, ::remaining, ::check, matches)
-
     private fun confirmed() { baseline = null; unchecked = false }
     private var matchedEvent = 0L
     private suspend fun waitFor(ms: Long, stableMiss:Boolean=false, test: (ScreenSnapshot) -> Boolean): ScreenSnapshot? {

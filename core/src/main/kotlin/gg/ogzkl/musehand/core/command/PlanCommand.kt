@@ -43,6 +43,7 @@ internal class PlanCommand(
             return fail("invalid plan: ${e.message}; no steps executed; fix the invalid step before retrying. Use action, label for tap/see, label+text for fill, text for type.")
         }
         if(structured) PlanAudit.record(text,phone.diagnostics)
+        phone.diagnostics?.mark("plan_mode",plan.mode.name)
         val limit = CommandLimits.planLimitMs(GadgetTools.timeoutSeconds("phone.run") ?: 120.0, clock.nowMs() - arrived)
         val start = clock.nowMs()
         val previous = operations.prepare(op, text, p.string("resume_from"),
