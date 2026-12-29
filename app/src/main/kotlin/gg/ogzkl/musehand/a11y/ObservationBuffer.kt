@@ -15,6 +15,7 @@ internal class ObservationBuffer(
     private val serviceEvents: () -> StateFlow<Long>? = { PilotAccessibilityService.current?.changes },
     private val refresh: () -> Unit = { PilotAccessibilityService.current?.freshWindowState() },
     private val confirmingAction: () -> Boolean = { PilotAccessibilityService.current?.actionGuard?.active == true },
+    private val tieredEnabled: () -> Boolean = { false },
     private val speculative: (suspend (() -> Boolean) -> ScreenSnapshot?)? = null,
 ) : PhoneActions by base, PageObserver {
     private val budget = ObservationBudget()
@@ -34,6 +35,17 @@ internal class ObservationBuffer(
         val visible: Set<String>,
     )
     private data class Entry(val stamp: Stamp, val snapshot: ScreenSnapshot, val state: PageState)
+    private fun lifetime(e: Entry): Long {
+        val s = e.snapshot
+        if (!tieredEnabled() || !e.state.stable) return e.state.ttl
+        if (s.incomplete || s.protectedContent || s.visualFallbackSuggested ||
+            s.items.any { it.guardedClick || it.editable || it.dialogPart != null }) return minOf(450L,e.state.ttl)
+        return when {
+            s.items.any { it.role in setOf("WebView","SurfaceView","TextureView","ProgressBar") } -> 600L
+            s.items.any { it.scrollable || it.listKey!=null } -> 1400L
+            else -> maxOf(2300L,e.state.ttl)
+        }
+    }
     private val timeline = PageTimeline()
     private var slot: Entry? = null
     private var listeningSlot: Entry? = null
@@ -46,14 +58,22 @@ internal class ObservationBuffer(
     // Bounded on-demand observation window (14.3): avoids open-ended background polling.
     private var windowOpen = false
     private var windowDeadline = 0L
+    private var sampleBy = 0L
     private var windowSamples = 0
     private var windowMaxSamples = DEFAULT_WINDOW_SAMPLES
+    private var lateRefreshAllowed=false
     private var pausedAfterSettled = false
     private var suppressedMetadataStamp: Stamp? = null
-    private val windowWake = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val windowWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val foreground = java.util.concurrent.atomic.AtomicInteger()
     private val snapshotLock = kotlinx.coroutines.sync.Mutex()
     @Volatile private var running = false
+
+    @Synchronized override fun inputStarting() {
+        read = null
+        slot = null
+        revision++
+    }
 
     @Synchronized override fun forget() {
         revision++
@@ -76,9 +96,10 @@ internal class ObservationBuffer(
         windowSamples = 0
         windowMaxSamples = maxSamples.coerceIn(1, 4)
         windowDeadline = now() + budgetMs
+        sampleBy = now() + 550L
         suppressedMetadataStamp = null
         report("window_open", null, windowMaxSamples.toLong())
-        windowWake.tryEmit(Unit)
+        windowWake.trySend(Unit)
     }
 
     @Synchronized private fun closeWindow(reason: String, afterSettled: Boolean = false) {
@@ -166,7 +187,8 @@ internal class ObservationBuffer(
             }
             return null
         }
-        val interrupted = key != lastStamp
+        val eventChanged = lastStamp != key
+        val interrupted = lastStamp?.copy(event = key.event) != key
         if (lastStamp?.copy(event = key.event) != key) pixels = null
         lastStamp = key
         val state = timeline.record(s, key.window, now(), interrupted)
@@ -187,14 +209,14 @@ internal class ObservationBuffer(
             suppressedMetadataStamp = null
             val entry = Entry(key, s, state)
             if (background && state.stable) {
-                slot = entry
+                slot = if (tieredEnabled()) entry.copy(state=state.copy(ttl=lifetime(entry))) else entry
                 report("published", state, now() - start)
                 closeWindow("published")
             }
             if (!background) read = entry
         }
         report(if (background) "sample" else "read", state, now() - start)
-        if (interrupted && key.event > 0 && now() - key.event in 0..5000)
+        if (eventChanged && key.event > 0 && now() - key.event in 0..5000)
             report("event_lag", state, now() - key.event)
         return state
     }
@@ -239,16 +261,30 @@ internal class ObservationBuffer(
                             val event = events.value
                             val woke = withTimeoutOrNull(1_500L) {
                                 merge(
-                                    windowWake.map { "wake" },
-                                    events.drop(1).filter { it != event }.map { "event" },
+                                    windowWake.receiveAsFlow().map { "wake" },
+                                    events.filter { it != event }.map { "event" },
                                 ).first()
                             }
                             if (woke == "event") {
                                 synchronized(this@ObservationBuffer) {
-                                    if (!pausedAfterSettled && !confirmingAction()) {
+                                    // A late event can invalidate a settled preview during the remote turn.
+                                    // Wake once for that slot only, never for a touch or window switch.
+                                    val delayed = pausedAfterSettled && lateRefreshAllowed && tieredEnabled() && slot?.let { cached ->
+                                        val current=stamp()
+                                        current!=null && current.event!=cached.stamp.event &&
+                                            cached.stamp.copy(event=current.event)==current &&
+                                            now()-cached.state.at in 0..cached.state.ttl &&
+                                            base.lastStructuralMs()>cached.stamp.event
+                                    }==true
+                                    if ((!pausedAfterSettled || delayed) && !confirmingAction()) {
                                         val cur = stamp()
                                         if (cur != null && cur != suppressedMetadataStamp) {
                                             openWindow("event", maxSamples = 2, budgetMs = 2_000L)
+                                            if (delayed) {
+                                                pausedAfterSettled=true
+                                                lateRefreshAllowed=false
+                                                report("late_refresh",null,0)
+                                            }
                                         }
                                     }
                                 }
@@ -261,7 +297,16 @@ internal class ObservationBuffer(
                         val changed = withTimeoutOrNull(maxOf(wait, next - now()).coerceAtLeast(1L)) {
                             events.first { it != event }
                         }
-                        if (changed != null) { wait = debounce; continue }
+                        if (changed != null) {
+                            val remaining = synchronized(this@ObservationBuffer) { sampleBy - now() }
+                            if (remaining > 0 || next > now()) {
+                                wait = minOf(debounce, remaining.coerceAtLeast(1L))
+                                // Do not spin on a continuous accessibility event stream.
+                                delay(minOf(40L, maxOf(1L, wait, next - now())))
+                                continue
+                            }
+                        }
+                        if (!synchronized(this@ObservationBuffer) { windowOpen && now() < windowDeadline }) continue
                         if (confirmingAction()) continue
                         val start = now()
                         val token = synchronized(this@ObservationBuffer) { revision }
@@ -271,14 +316,24 @@ internal class ObservationBuffer(
                             wait = 1000
                             continue
                         }
+                        val reusable = synchronized(this@ObservationBuffer) {
+                            slot?.let { it.stamp==key && it.state.stable && start-it.state.at in 0..it.state.ttl } == true
+                        }
+                        if (reusable) {
+                            report("sample_avoided",null,0)
+                            wait = 200
+                            continue
+                        }
                         val suppressed = synchronized(this@ObservationBuffer) { suppressedMetadataStamp == key }
                         if (suppressed) {
                             closeWindow("metadata_same")
                             continue
                         }
-                        if (!budget.allows(now())) {
-                            closeWindow("backoff")
-                            report("backoff", null, 0L)
+                        val cooldown = budget.remaining(now())
+                        if (cooldown > 0L) {
+                            report("backoff", null, cooldown)
+                            if (synchronized(this@ObservationBuffer) { now()+cooldown >= windowDeadline }) closeWindow("backoff")
+                            else delay(cooldown)
                             continue
                         }
                         if (foreground.get() > 0 || !snapshotLock.tryLock()) {
@@ -286,7 +341,7 @@ internal class ObservationBuffer(
                             continue
                         }
                         val snap = try {
-                            synchronized(this@ObservationBuffer) { windowSamples++ }
+                            synchronized(this@ObservationBuffer) { windowSamples++; sampleBy=now()+550L }
                             report("sample_start", null, start - key.event)
                             prefetch()
                         } finally {
@@ -373,14 +428,31 @@ internal class ObservationBuffer(
         val e = slot
         slot = null
         val age = if (e == null) 0L else now() - e.state.at
-        if (e != null) report("consume_age", e.state, age)
-        if (e == null || age !in 0..e.state.ttl || e.stamp != stamp()) {
+        val verifyStart=now()
+        val current=if (e!=null) stamp() else null
+        if (e != null) {
+            report("consume_age", e.state, age)
+            diagnostics?.mark("snapshot_age_ms",age)
+            diagnostics?.mark("snapshot_effective_ttl_ms",e.state.ttl)
+            diagnostics?.mark("snapshot_validation_ms",now()-verifyStart)
+            diagnostics?.mark("snapshot_invalid_reason",when {
+                current==null -> "unavailable"
+                current.touch!=e.stamp.touch -> "touch"
+                current.generation!=e.stamp.generation -> "generation"
+                current.event!=e.stamp.event -> "event"
+                current!=e.stamp -> "window"
+                age !in 0..e.state.ttl -> "expired"
+                else -> "hit"
+            })
+        }
+        if (e == null || age !in 0..e.state.ttl || e.stamp != current) {
             diagnostics?.mark("preview_skipped", when {
                 e == null -> "no_stable_sample"
                 age !in 0..e.state.ttl -> "expired"
                 else -> "window_changed"
             })
-            budget.feedback(now(), false)
+            // An empty slot is not evidence of expensive prefetch. Penalising it starves new windows.
+            if (e != null) budget.feedback(now(), false)
             report(if (e == null) "miss" else "expired", e?.state, age)
             return null
         }
@@ -395,6 +467,19 @@ internal class ObservationBuffer(
 
     @Synchronized override fun completed(command: String, ok: Boolean, attempted: Boolean, needsFollowup: Boolean) {
         if (!running || !eligible()) { read = null; published = null; return }
+        val tiered=tieredEnabled()
+        val ready = read?.takeIf { ok && !needsFollowup && !confirmingAction() &&
+            it.state.stable && !it.state.keyboard && !it.state.popup && !it.state.loading &&
+            it.stamp == stamp() && now() - it.state.at in 0..minOf(if (tiered) 700L else 400L,it.state.ttl) &&
+            it.snapshot.items.none { n -> n.password || n.isActiveInput() } }
+        if (command=="phone.screen" || attempted) diagnostics?.mark("snapshot_write",when {
+            ready!=null -> "ready"
+            !ok -> "failed"
+            needsFollowup -> "followup"
+            read==null -> "no_read"
+            read?.state?.stable!=true -> "unstable"
+            else -> "stale_or_guarded"
+        })
         if (command == "phone.screen") {
             published = if (ok) read?.takeIf { it.state.change != "metadata" }?.let { e ->
                 val safe = e.snapshot.items.filter { !it.isActiveInput() && !it.password && it.app == e.snapshot.packageName }
@@ -402,21 +487,27 @@ internal class ObservationBuffer(
                 e.copy(snapshot = e.snapshot.copy(items = safe))
             } else null
             report(if (ok) "screen" else "failed", read?.state, 0)
-            if (needsFollowup && !confirmingAction()) openWindow("screen_followup", maxSamples = 2, budgetMs = 2_500L)
+            if (ok && !confirmingAction() && (needsFollowup || read?.state?.stable == false))
+                openWindow("screen_followup", maxSamples = 2, budgetMs = 2_500L)
             else closeWindow("screen_done", afterSettled = true)
         } else if (attempted) {
             report(if (ok) "action_ok" else "action_failed", read?.state, 0)
             published = null
             slot = null
             revision++
-            if (needsFollowup && !confirmingAction()) openWindow("action_followup", maxSamples = 3, budgetMs = 3_000L)
+            if (ready == null && !confirmingAction() && (needsFollowup || ok && read != null))
+                openWindow("action_followup", maxSamples = if (needsFollowup) 3 else 2, budgetMs = 3_000L)
             else closeWindow("action_settled", afterSettled = true)
         }
-        if (ok && !needsFollowup && command == "phone.screen") {
-            read?.takeIf { it.state.stable && it.stamp == stamp() && now() - it.state.at in 0..400 }?.let { e ->
-                slot = e.copy(state = e.state.copy(ttl = minOf(400L, e.state.ttl)),
-                    snapshot = e.snapshot.copy(items = e.snapshot.items.map { it.copy(ref = null) }))
-            }
+        lateRefreshAllowed=ready!=null && (attempted || command=="phone.screen")
+        if (ready != null && (command == "phone.screen" || attempted)) {
+            val ttl = if (tiered) lifetime(ready) else if (attempted) minOf(ready.state.ttl,450L) else ready.state.ttl
+            diagnostics?.mark("snapshot_base_ttl_ms",ready.state.ttl)
+            diagnostics?.mark("snapshot_effective_ttl_ms",ttl)
+            slot = ready.copy(state = ready.state.copy(ttl = ttl),
+                snapshot = ready.snapshot.copy(items = ready.snapshot.items.map { it.copy(ref = null) }))
+            diagnostics?.mark("snapshot_source",if (attempted) "settled_action" else "foreground")
+            if (attempted) diagnostics?.mark("action_preview", true)
         }
         read = null
     }
@@ -431,6 +522,11 @@ internal class ObservationBuffer(
             prior.state.popup == fresh.state.popup && prior.state.keyboard == fresh.state.keyboard
         if (valid) {
             if (prior.state.version == fresh.state.version) return true
+            if(target!=null && !base.strictFreshness && !prior.state.popup &&
+                SearchRegion.rematch(prior.snapshot,fresh.snapshot,fresh.stamp.window,target)) {
+                diagnostics?.mark("search_region_valid",true)
+                return true
+            }
             if (target != null && !target.editable && target.text.isNotBlank()) {
                 fun matches(n: ScreenItem) = n.text == target.text && n.resourceId == target.resourceId &&
                     n.app == target.app && n.role == target.role && n.enabled && n.within == target.within &&
@@ -438,13 +534,17 @@ internal class ObservationBuffer(
                 val before = prior.snapshot.items.singleOrNull(::matches)
                 if (before != null && before.checked == target.checked && before.selected == target.selected &&
                     before.clickable == target.clickable && before.dialogPart == target.dialogPart &&
-                    fresh.snapshot.items.count(::matches) == 1) {
+                    fresh.snapshot.items.singleOrNull(::matches)?.let {
+                        it.checked==target.checked && it.selected==target.selected && it.clickable==target.clickable &&
+                            it.dialogPart==target.dialogPart && it.windowId==target.windowId
+                    } == true) {
                     report("revalidated", fresh.state, prior.state.version)
                     return true
                 }
             }
             if (prior.snapshot == fresh.snapshot.copy(items = fresh.snapshot.items.map { it.copy(ref = null) })) return true
         }
+        diagnostics?.mark("stale_reason", if (!valid) "page_context" else "target_identity")
         report("stale", fresh?.state, prior.state.version)
         return false
     }

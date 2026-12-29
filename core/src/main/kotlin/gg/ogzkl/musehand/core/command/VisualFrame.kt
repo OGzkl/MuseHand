@@ -58,6 +58,7 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
         val anchors: List<Movement.Anchor>,
         val touch: Long,
         val fallback: Boolean,
+        val editorIndex:Int,
         var refs: Map<String, Int> = emptyMap(),
     )
     private var observation: Observation? = null
@@ -70,7 +71,8 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
         val state = state(snap) ?: return null
         val id = UUID.randomUUID().toString()
         val anchors = Movement.anchors(snap)
-        observation = Observation(id, state, clock.nowMs(), snap.items.map { it.copy(ref = null) }, anchors, phone.touchEpoch(), snap.visualFallbackSuggested)
+        observation = Observation(id, state, clock.nowMs(), snap.items.map { it.copy(ref = null) }, anchors, phone.touchEpoch(), snap.visualFallbackSuggested,
+            snap.items.indexOfFirst { it.editable && it.focused && it.ref!=null })
         lastSignature = state to anchors
         return id
     }
@@ -92,33 +94,76 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
 
     fun bind(refs: Map<String, Int>) { observation?.refs = refs }
 
-    fun resolve(ref: String?, snap: ScreenSnapshot): ScreenItem? {
-        val old = observation ?: return null
-        val i = old.refs[ref] ?: return null
-        if (i !in snap.items.indices) return null
+    fun resolve(ref: String?, snap: ScreenSnapshot, allowTab: Boolean = false, search:Boolean=false, typing:TextField?=null): ScreenItem? {
+        fun reject(reason:String):ScreenItem? { phone.diagnostics?.mark("stale_reason",reason); return null }
+        val old = observation ?: return reject("ref_consumed")
+        val i = old.refs[ref] ?: return reject("unknown_ref")
+        if (allowTab && !phone.strictFreshness && !old.fallback && old.touch == phone.touchEpoch()) {
+            val target = old.items.getOrNull(i)
+            val previous = snap.copy(items = old.items)
+            val label = target?.let { TabStrip.label(previous, it) }
+            if (target != null && label != null) {
+                val band = NavigationRegion.region(snap, old.state.window, label)
+                if (band != null && band == NavigationRegion.region(previous, old.state.window, label))
+                    snap.items.singleOrNull { it.copy(ref = null) == target }?.let { return it }
+            }
+        }
+        if(search && !phone.strictFreshness && !old.fallback && old.touch==phone.touchEpoch()) {
+            if(typing!=null && i==old.editorIndex && clock.nowMs()-old.at in 0..5000L && phone.taskAdvice?.canPrepareSearch()==true) {
+                rebound(old,snap,typing)?.let { return it }
+            }
+            val entry=SearchRegion.entry(snap,old.state.window)
+            if(entry!=null && old.items.getOrNull(i)==entry.copy(ref=null) &&
+                SearchRegion.rematch(snap.copy(items=old.items),snap,old.state.window,entry)) return entry
+        }
+        if (i !in snap.items.indices || i !in old.items.indices) return reject("ref_index")
         if (phone.strictFreshness) {
-            if (old.items != snap.items.map { it.copy(ref = null) }) return null
+            if (old.items != snap.items.map { it.copy(ref = null) }) return reject("ref_strict")
         } else {
             // Tolerate unrelated ticking clocks/counters via structural folding while requiring exact target identity.
-            if (!sameStructuralItems(old.items, snap.items)) return null
-            if (old.items[i] != snap.items[i].copy(ref = null)) return null
+            if (!sameStructuralItems(old.items, snap.items)) return reject("ref_structure")
+            if (old.items[i] != snap.items[i].copy(ref = null)) return reject("ref_target")
         }
         return snap.items[i]
     }
 
-    fun claim(id: String?, snap: ScreenSnapshot, navigation: String? = null): Boolean {
-        val old = observation ?: return false
+    private fun rebound(old:Observation,s:ScreenSnapshot,typing:TextField):ScreenItem? {
+        val reason=SearchRecovery.check(old.items,old.editorIndex,s,old.state.window,phone,typing)
+        phone.diagnostics?.mark("editor_check",reason)
+        return if(reason=="matched") SearchRegion.entry(s,old.state.window) else null
+    }
+
+    fun claim(id: String?, snap: ScreenSnapshot, navigation: String? = null, search:ScreenItem?=null,typing:TextField?=null): Boolean {
+        fun reject(reason:String):Boolean { phone.diagnostics?.mark("stale_reason",reason); return false }
+        val old = observation ?: return reject("missing_or_consumed")
         clear()
-        if (id != old.id || clock.nowMs() - old.at !in 0L..10_000L) return false
-        val nowState = state(snap) ?: return false
+        val age=clock.nowMs()-old.at
+        phone.diagnostics?.mark("observation_age_ms",age)
+        if (id!=old.id) return reject("id")
+        if (age !in 0L..10_000L) return reject("expired")
+        val nowState = state(snap) ?: return reject("unavailable")
         val exact = if (phone.strictFreshness) nowState == old.state && snap.items.map { it.copy(ref = null) } == old.items
             else old.state.sameStructure(nowState) && sameStructuralItems(old.items, snap.items)
         if (exact) return true
-        if (navigation == null || old.fallback || old.touch != phone.touchEpoch() ||
-            old.state.copy(tree = nowState.tree, structural = nowState.structural, event = nowState.event) != nowState) return false
+        if (old.touch!=phone.touchEpoch()) return reject("touch")
+        if(typing!=null && search?.editable==true && !phone.strictFreshness && !old.fallback && age<=5000L &&
+            phone.taskAdvice?.canPrepareSearch()==true && old.state.copy(tree=nowState.tree,structural=nowState.structural,
+                event=nowState.event,keyboard=nowState.keyboard)==nowState && rebound(old,snap,typing)==search && valid(nowState,true)) {
+            phone.diagnostics?.mark("editor_rebound",true)
+            phone.diagnostics?.mark("keyboard_changed",old.state.keyboard!=nowState.keyboard)
+            return true
+        }
+        if (old.state.copy(tree = nowState.tree, structural = nowState.structural, event = nowState.event) != nowState)
+            return reject("window_or_context")
+        if (search!=null && !phone.strictFreshness && !old.fallback && age<=5000L &&
+            SearchRegion.rematch(snap.copy(items=old.items),snap,nowState.window,search) && valid(nowState,true)) {
+            phone.diagnostics?.mark("search_rematch",true)
+            return true
+        }
+        if (navigation == null || old.fallback) return reject("structure_or_content")
         val prior = snap.copy(items = old.items)
-        val region = NavigationRegion.region(prior, nowState.window, navigation) ?: return false
-        if (region != NavigationRegion.region(snap, nowState.window, navigation) || !valid(nowState, true)) return false
+        val region = NavigationRegion.region(prior, nowState.window, navigation) ?: return reject("region_ineligible")
+        if (region != NavigationRegion.region(snap, nowState.window, navigation) || !valid(nowState, true)) return reject("region_changed")
         phone.diagnostics?.mark("region_revalidated", true)
         return true
     }

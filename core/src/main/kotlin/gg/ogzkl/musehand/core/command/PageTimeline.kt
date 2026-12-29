@@ -17,6 +17,8 @@ data class PageState(
 )
 
 interface PageObserver {
+    /** A pre-input sample must never be published as the result of this action. */
+    fun inputStarting() {}
     fun forget()
     fun completed(command: String, ok: Boolean, attempted: Boolean, needsFollowup: Boolean = false)
     fun accepts(target: ScreenItem?): Boolean

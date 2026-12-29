@@ -29,7 +29,12 @@
     <string name="talk_preparing">Getting ready</string>
     <string name="talk_listening">Listening… press again to send</string>
     <string name="talk_sending">Sending to Muse</string>
-    <string name="talk_thinking">Muse is thinking</string>
+    <string name="talk_thinking">Waiting for Muse</string>
+    <string name="home_reading_screen">Reading the screen</string>
+    <string name="home_device_command">Processing a phone command</string>
+    <string name="home_wait_next">Waiting for the next instruction or reply</string>
+    <string name="home_finishing">Finishing up</string>
+    <string name="home_wait_long">Still waiting for Muse</string>
     <string name="talk_answering">Muse is answering</string>
     <string name="talk_not_connected">Muse is not connected yet</string>
     <string name="talk_no_mic">MuseHand cannot use the microphone. Allow it in MuseHand first.</string>

@@ -29,7 +29,12 @@
     <string name="talk_preparing">準備中</string>
     <string name="talk_listening">聞いています… もう一度押すとすぐ送ります</string>
     <string name="talk_sending">Muse に送っています</string>
-    <string name="talk_thinking">Muse が考えています</string>
+    <string name="talk_thinking">Muse の応答を待っています</string>
+    <string name="home_reading_screen">画面を読み取っています</string>
+    <string name="home_device_command">端末の指示を処理しています</string>
+    <string name="home_wait_next">次の指示または返信を待っています</string>
+    <string name="home_finishing">終了処理中</string>
+    <string name="home_wait_long">引き続き Muse の応答を待っています</string>
     <string name="talk_answering">Muse が答えています</string>
     <string name="talk_not_connected">まだ Muse につながっていません</string>
     <string name="talk_no_mic">マイクを使えません。先に MuseHand でマイクを許可してください。</string>

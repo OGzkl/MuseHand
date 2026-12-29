@@ -44,6 +44,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     override fun controlLight(active: Boolean, immediate: Boolean) {
         service?.edgeLight?.signal(lightOwner, active, immediate)
     }
+    override val taskAdvice get() = (app as? gg.ogzkl.musehand.MuseHandApp)?.journal?.advice
     override val diagnostics = gg.ogzkl.musehand.core.command.InputDiagnostics()
     override val speed get() = (app as gg.ogzkl.musehand.MuseHandApp).prefs.actionSpeed.value
     override val keyboardSuppressed get() = service?.keyboardHidden == true
@@ -112,6 +113,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
 
     override val strictFreshness: Boolean get() = (app as gg.ogzkl.musehand.MuseHandApp).prefs.strictFreshness.value
     override fun eventMetrics(): Map<String, Long> = service?.eventMetricsSnapshot().orEmpty()
+    override fun lastStructuralMs() = service?.lastStructuralMs ?: lastEventMs()
     override fun lastEventMs() = service?.lastEventMs ?: 0L
     override suspend fun awaitChange(clock: Clock, after: Long, timeoutMs: Long) {
         val events = service?.changes ?: return clock.sleep(timeoutMs)
@@ -136,7 +138,10 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     }
 
     override suspend fun snapshot(): ScreenSnapshot? = withContext(Dispatchers.Default) {
-        service?.let { runCatching { ScreenTreeReader(it, display, diagnostics).read() }.getOrNull() }
+        service?.let {
+            diagnostics.mark("periodic_events_total",it.periodicEvents())
+            runCatching { ScreenTreeReader(it, display, diagnostics).read() }.getOrNull()
+        }
     }
 
     override suspend fun requestFocus(item: ScreenItem): Boolean {
@@ -200,6 +205,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
                 diagnostics.mark("tap_backend", "control")
                 diagnostics.mark("dispatch_ms", SystemClock.uptimeMillis())
                 val ok = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                diagnostics.dispatched(SystemClock.uptimeMillis())
                 diagnostics.mark("tap_accepted", ok)
                 return if (ok) { diagnostics.mark("tap_reason", "accepted"); "node" } else reject("rejected")
             }
@@ -356,7 +362,9 @@ class AccessibilityPhone(context: Context) : PhoneActions {
                 app.packageManager.getApplicationLabel(info).toString()
             }.getOrNull()
         } ?: packageName
-        return s.actionGuard.confirm(label, appName)
+        val began = SystemClock.uptimeMillis()
+        return try { s.actionGuard.confirm(label, appName) }
+        finally { diagnostics.mark("guard_wait_ms", SystemClock.uptimeMillis()-began) }
     }
 
     private fun verticalScrollable(s: AccessibilityService): AccessibilityNodeInfo? {

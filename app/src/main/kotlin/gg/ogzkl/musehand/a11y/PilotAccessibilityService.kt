@@ -90,15 +90,20 @@ class PilotAccessibilityService : AccessibilityService() {
     @Volatile internal var companionFace: MuseCompanion? = null
         private set
     internal val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    @Volatile var lastStructuralMs: Long = 0
+        private set
     @Volatile var lastEventMs: Long = 0
         private set
     @Volatile private var windowState: WindowState? = null
     @Volatile private var cachedImePackage: String? = null
+    private val periodic = PeriodicClock()
+    private val periodicCount = AtomicLong()
     private val totalEvents = AtomicLong(0L)
     private val ignoredEvents = AtomicLong(0L)
     private val systemUiEvents = AtomicLong(0L)
     private val eventCounts = ConcurrentHashMap<String, AtomicLong>()
 
+    internal fun periodicEvents() = periodicCount.get()
     internal fun eventMetricsSnapshot(): Map<String, Long> = mapOf(
         "total" to totalEvents.get(),
         "ignored" to ignoredEvents.get(),
@@ -109,6 +114,7 @@ class PilotAccessibilityService : AccessibilityService() {
         eventCounts.entries.associate { it.key to it.value.get() }
 
     internal fun resetEventMetrics() {
+        periodicCount.set(0L)
         totalEvents.set(0L)
         ignoredEvents.set(0L)
         systemUiEvents.set(0L)
@@ -259,6 +265,25 @@ class PilotAccessibilityService : AccessibilityService() {
             ignoredEvents.incrementAndGet()
         } else {
             val now = SystemClock.uptimeMillis()
+            // Cosmetic events still invalidate every observation, ref and image.
+            val cosmetic = type==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+                event.contentChangeTypes==AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT &&
+                event.className?.toString() in setOf("android.widget.ProgressBar","android.widget.Chronometer","android.widget.TextClock")
+            val tick = !cosmetic && type==AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+                event.contentChangeTypes==AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT &&
+                event.text.size==1 && event.text[0].length in 4..8 && ':' in event.text[0] &&
+                museHand.evaluation.capabilityEnabled("dynamic_quiet") && runCatching {
+                    val source=event.source ?: return@runCatching false
+                    try {
+                        val id=source.viewIdResourceName ?: return@runCatching false
+                        if(source.isClickable || source.isEditable || source.isPassword || source.isFocused ||
+                            source.isCheckable || source.className!="android.widget.TextView") return@runCatching false
+                        val box=android.graphics.Rect().also(source::getBoundsInScreen)
+                        periodic.update("${event.windowId}:$id:$box",event.text[0].toString(),now)
+                    } finally { source.recycle() }
+                }.getOrDefault(false)
+            if(tick) periodicCount.incrementAndGet()
+            if (!cosmetic && !tick) lastStructuralMs=now
             lastEventMs = now
             changes.value = now
         }

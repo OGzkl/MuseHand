@@ -51,7 +51,7 @@ class PhoneDispatcher(
         verificationMemory.clear()
         screens.icons = null
         frames.clear(); history.clear(); results.clearDsl()
-        results.feedback.reset(); results.navigation.clear(); results.regions.clear()
+        results.feedback.reset(); results.navigation.clear(); results.regions.clear(); results.hints.reset()
         (device as? PageObserver)?.forget()
     }
     private suspend fun resync(command: String): JsonObject {
@@ -90,6 +90,7 @@ class PhoneDispatcher(
             if (epoch != gate.generation || notAllowed(entry.command) != null) throw InputStopped()
         }
         checkTouch()
+        (device as? PageObserver)?.inputStarting()
         device.controlLight(true)
         entry.attempted = true
     }
@@ -200,6 +201,7 @@ class PhoneDispatcher(
         touchAtStart = touch
         lastScreen = null
         active = op; device.diagnostics?.reset(generation)
+        device.taskAdvice?.begin(command,device.diagnostics,params)
         if (lastScope != scope || pendingSync.get()) reads.reset()
         if (lastScope != scope) {
             preparation?.cancel()
@@ -230,7 +232,19 @@ class PhoneDispatcher(
                     guardWindow()
                     if (pendingSync.get()) resync(command) else {
                         listener.progress(command, 0, 0)
-                        router.perform(command, Params(params), arrived).also { checkTouch() }
+                        router.perform(command, Params(params), arrived).also { response ->
+                            checkTouch()
+                            if (command=="phone.tap" || command=="phone.run" || command=="phone.type") {
+                                lastScreen?.let { snap ->
+                                    if (SearchRegion.rating(snap)) device.diagnostics?.mark("rating_dialog",true)
+                                    device.taskAdvice?.searchFeedback(snap,device,clock.nowMs())
+                                }
+                            }
+                            if (command=="phone.run" || command=="phone.screen")
+                                device.taskAdvice?.result(command,response["payload"] as? JsonObject,
+                                    (response["payload"] as? JsonObject)?.get("package")?.let { (it as? JsonPrimitive)?.content }
+                                        ?: device.activePackage(),clock.nowMs(),device.diagnostics)
+                        }
                     }
                 }
             } catch (risk: HumanRequired) {
@@ -259,6 +273,9 @@ class PhoneDispatcher(
             }
             val response = reads.finished(command, result, generation == gate.generation, params)
             device.diagnostics?.mark("input_attempted", op?.attempted == true)
+            device.diagnostics?.let { diag ->
+                if(diag.snapshot().containsKey("local_flow")) diag.mark("local_total_ms",clock.nowMs()-arrived)
+            }
             device.diagnostics?.mark("generation_changed", generation != gate.generation)
             if (result["ok"]==JsonPrimitive(true) && generation==gate.generation && !owner().paused)
                 preparation?.prepare(lastScreen?.let(owner()::readable),generation,touchAtStart)

@@ -26,6 +26,12 @@ internal object PlanVerification {
             put("total_steps", JsonPrimitive(plan.steps.size))
             put("executed_steps", JsonPrimitive(report.steps.count { it.reason == RunReport.Reason.OK }))
             put("completed_steps", JsonPrimitive(report.failedStep ?: plan.steps.size))
+            if (report.reason==RunReport.Reason.LABEL_NOT_FOUND) put("reobserve",buildJsonObject {
+                put("command",JsonPrimitive("phone.screen"))
+                put("read_only",JsonPrimitive(true))
+                put("repeat_completed_steps",JsonPrimitive(false))
+                put("check_overlay",JsonPrimitive(true))
+            })
             if (verified) put("plan_verified", JsonPrimitive(true))
             else put("next", JsonPrimitive(when (report.reason) {
                 RunReport.Reason.CANCELLED, RunReport.Reason.POLICY -> "wait_for_owner"
@@ -34,7 +40,7 @@ internal object PlanVerification {
             }))
         }
         val lastVerifiedStep = verified && when (plan.steps.lastOrNull()) {
-            Step.Home, is Step.Open, is Step.OpenPage, is Step.OpenUri, is Step.See,
+            Step.Home, is Step.Open, is Step.OpenPage, is Step.OpenUri, is Step.See, is Step.Fill,
             is Step.ExpectGone, is Step.WaitUntil, is Step.ScrollUntil, is Step.Ensure -> true
             else -> false
         }

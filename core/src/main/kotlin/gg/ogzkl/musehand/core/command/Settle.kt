@@ -57,6 +57,7 @@ object Settle {
         beforeStructural: Int? = null,
         onObserved: ((ObservedSnapshot) -> Unit)? = null,
         expectedNavigation: String? = null,
+        scroll: Boolean = false, launching: Boolean = false,
         onStable: ((ScreenSnapshot) -> Unit)? = null,
     ): Boolean {
         val speed = phone.speed
@@ -64,9 +65,12 @@ object Settle {
         val (firstMs, quietMs, _) = timings(speed, noAnim)
         val fastPath = speed != ActionSpeed.STABLE || noAnim
         val adaptive = fastPath && !verified && beforeStructural != null && (onStable != null || onObserved != null)
-        val probeStart = if (fastPath) maxOf(if (noAnim) 80L else FAST_PROBE_START_MS, quietMs)
+        // Let ongoing scroll events settle before an expensive full tree probe.
+        val probeStart = if (fastPath && scroll) maxOf(quietMs, 180L)
+            else if (fastPath && launching) maxOf(quietMs, 240L)
+            else if (fastPath) maxOf(if (noAnim) 80L else FAST_PROBE_START_MS, quietMs)
             else maxOf(STRUCTURAL_PROBE_START_MS, quietMs * 2)
-        val probeGap = if (fastPath) minOf(quietMs, 100L) else quietMs
+        var probeGap = if (fastPath) minOf(quietMs, 100L) else quietMs
         var stableKey: Triple<String?, Int, Int>? = null
         var lastProbeMs: Long? = null
         var lastProbe: ObservedSnapshot? = null
@@ -116,7 +120,22 @@ object Settle {
                         probeCount++
                         if (probe != null) probeTotalMs += probe.readMs
                         lastProbeMs = probe?.readEnd ?: clock.nowMs()
+                        if (fastPath && probe != null && probe.readMs >= quietMs) {
+                            // Avoid a series of expensive tree walks during animations. The quiet
+                            // deadline stays unchanged and always wins over this backoff.
+                            probeGap = maxOf(probeGap, probe.readMs.coerceAtMost(300L))
+                            phone.diagnostics?.mark("probe_backoff_ms", probeGap)
+                        }
                         val snap = probe?.snap
+                        // A long read may itself cover the quiet interval. Reuse only if the event stamp
+                        // is unchanged throughout, the app is ready and the ordinary timing check passes.
+                        if (fastPath && probe!=null && snap!=null && !snap.isLoading() &&
+                            latest==phone.lastEventMs() && probe.readMs>=quietMs && canReuse(probe,clock.nowMs()) &&
+                            decision(actionMs,latest,clock.nowMs(),verified,speed,noAnim)==Decision.SETTLED) {
+                            emit(probe)
+                            finishStats(true)
+                            return true
+                        }
                         if (probe != null && snap != null && !snap.incomplete && !snap.protectedContent && snap.items.isNotEmpty()) {
                             val key = Triple(snap.packageName, probe.windowAfter, probe.structural)
                             if (fastPath && verified && expectedNavigation != null) {
@@ -133,6 +152,14 @@ object Settle {
                                     return true
                                 }
                                 priorRegion = region
+                            }
+                            if (scroll && fastPath && phone.taskAdvice?.feature("region_wait")!=false && latest > phone.lastStructuralMs() &&
+                                probe.readEnd-phone.lastStructuralMs()>=quietMs && probe.structural!=beforeStructural &&
+                                canReuse(probe,probe.readEnd) && ScrollRegion.stable(lastProbe,probe,quietMs)) {
+                                phone.diagnostics?.mark("scroll_region_settled",true)
+                                emit(probe)
+                                finishStats(true)
+                                return true
                             }
                             lastProbe = probe
                             val changed = beforeStructural == null || probe.structural != beforeStructural

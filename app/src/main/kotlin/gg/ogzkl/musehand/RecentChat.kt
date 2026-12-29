@@ -25,7 +25,11 @@ internal class RecentChat(context: Context, private val key: () -> SecretKey, fi
 
     init {
         scope.launch {
-            val saved = runCatching { load() }.getOrDefault(emptyList())
+            val saved = runCatching { load() }.getOrDefault(emptyList()).map {
+                if (!it.mine && "[[hatch_widget:" in it.text) it.copy(text =
+                    gg.ogzkl.musehand.core.muse.Interaction.parse(it.text).text.ifBlank { context.getString(R.string.widget_manual) })
+                else it
+            }
             state.value = recent(saved, System.currentTimeMillis())
             if (saved.size != state.value.size) save()
             while (isActive) {

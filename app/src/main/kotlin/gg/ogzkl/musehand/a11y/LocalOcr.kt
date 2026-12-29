@@ -54,7 +54,7 @@ internal object LocalOcr {
         val bitmap = android.graphics.Bitmap.createBitmap(full, region.left, region.top,
             region.right - region.left, region.bottom - region.top)
         if (bitmap !== full) full.recycle()
-        recognize(bitmap, region)
+        recognize(bitmap, region, reuse = true)
     }
 
     suspend fun native(

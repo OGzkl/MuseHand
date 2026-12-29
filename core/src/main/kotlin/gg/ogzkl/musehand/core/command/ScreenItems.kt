@@ -75,7 +75,7 @@ object ScreenItems {
     fun arrange(raw: List<ScreenItem>, width: Double, height: Double, full: Boolean = false): List<ScreenItem> {
         val cleaned = raw.mapNotNull { clip(it, width, height) }
             .map { if (it.password) it.copy(text = PASSWORD_TEXT) else it }
-            .map { it.copy(text = shortened(it.text.trim())) }
+            .map { it.copy(text = shortened(if (it.editable || it.password) it.text.trim() else CardModel.clean(it.text))) }
             .filter { it.text.isNotEmpty() || it.editable || it.clickable }
         val sorted = ScreenLayout.ordered(ScreenLayout.withoutRepeats(cleaned), height)
         return if (full) sorted else sorted.take(MAX_ITEMS)

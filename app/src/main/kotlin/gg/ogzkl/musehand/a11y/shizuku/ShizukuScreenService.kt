@@ -46,7 +46,11 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
 
     override fun ping(): Boolean = true
 
+    private val scaler=gg.ogzkl.musehand.a11y.FrameScaler()
+    @Volatile private var gpuFailed=false
+
     override fun destroy() {
+        scaler.release()
         runCatching { setTaskBoost(false, null) }
         synchronized(lock) {
             runCatching { disconnectLocked() }
@@ -369,6 +373,7 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
                 put("visualFallback", largeVisualSurface && contentTexts <= 2)
                 surfaceBounds?.let { put("visualRegion", VisibleArea.normalized(it, widthPx, heightPx)) }
                 put("packages", JSONArray(packages.toList()))
+                put("tree_format", 2)
                 put("items", items)
             }.toString()
         }.getOrNull()
@@ -377,16 +382,30 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
     override fun captureJpeg(maxSide: Int, targetShortSide: Int, quality: Int): ByteArray? =
         captureJpegFitted(maxSide, targetShortSide, quality, Int.MAX_VALUE, false)
 
-    override fun captureJpegFitted(
+    override fun measuredCapture(maxSide:Int,targetShortSide:Int,quality:Int,budgetBytes:Int,reduceResolution:Boolean,gpu:Boolean) =
+        android.os.Bundle().apply {
+            val jpeg=encodeFrame(maxSide,targetShortSide,quality,budgetBytes,reduceResolution,gpu,this)
+            putByteArray("jpeg",jpeg)
+        }
+
+    override fun captureJpegFitted(maxSide:Int,targetShortSide:Int,quality:Int,budgetBytes:Int,reduceResolution:Boolean) =
+        encodeFrame(maxSide,targetShortSide,quality,budgetBytes,reduceResolution,false,android.os.Bundle())
+
+    private fun encodeFrame(
         maxSide: Int,
         targetShortSide: Int,
         quality: Int,
         budgetBytes: Int,
         reduceResolution: Boolean,
+        gpu:Boolean, metrics:android.os.Bundle
     ): ByteArray? {
         val ui = ensureConnected() ?: return null
         return runCatching {
+            val start=System.nanoTime()
             val raw = ui.takeScreenshot() ?: return@runCatching null
+            metrics.putLong("capture_us",(System.nanoTime()-start)/1000)
+            var scaleNs=0L
+            var jpegNs=0L
             var scaled = raw
             var currentSide = 0
             try {
@@ -400,7 +419,7 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
                     add(minOf(maxSide, 960) to lowQ)
                     add(minOf(maxSide, 768) to lowQ)
                 }.distinct()
-                val out = ByteArrayOutputStream()
+                val out = ByteArrayOutputStream(budgetBytes.coerceIn(8192,131072))
                 for ((side, q) in passes) {
                     if (currentSide != side) {
                         if (scaled !== raw && !scaled.isRecycled) scaled.recycle()
@@ -410,18 +429,30 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
                             side.toDouble() / maxOf(raw.width, raw.height),
                             shortCap / minOf(raw.width, raw.height),
                         )
-                        scaled = if (ratio >= 1.0) raw else Bitmap.createScaledBitmap(
-                            raw,
-                            (raw.width * ratio).toInt().coerceAtLeast(1),
-                            (raw.height * ratio).toInt().coerceAtLeast(1),
-                            true,
-                        )
+                        val begin=System.nanoTime()
+                        val w=(raw.width*ratio).toInt().coerceAtLeast(1)
+                        val h=(raw.height*ratio).toInt().coerceAtLeast(1)
+                        val attempt=gpu && !gpuFailed && ratio<0.75 && raw.width.toLong()*raw.height>=1800000 &&
+                            android.os.Build.VERSION.SDK_INT>=29 && raw.config==Bitmap.Config.HARDWARE
+                        val fast=if(attempt) scaler.scale(raw,w,h) else null
+                        if(attempt && fast==null) gpuFailed=true
+                        metrics.putString("backend",when {
+                            ratio>=1.0 -> "native"
+                            fast!=null -> "gpu"
+                            attempt -> "gpu_fallback"
+                            else -> "cpu"
+                        })
+                        scaled=fast ?: if(ratio>=1.0) raw else Bitmap.createScaledBitmap(raw,w,h,true)
+                        scaleNs+=System.nanoTime()-begin
                         currentSide = side
                     }
                     out.reset()
+                    val encoding=System.nanoTime()
                     if (!scaled.compress(Bitmap.CompressFormat.JPEG, q, out)) return@runCatching null
-                    val bytes = out.toByteArray()
-                    if (bytes.size <= budgetBytes) return@runCatching bytes
+                    jpegNs+=System.nanoTime()-encoding
+                    metrics.putLong("scale_us",scaleNs/1000)
+                    metrics.putLong("jpeg_us",jpegNs/1000)
+                    if (out.size() <= budgetBytes) return@runCatching out.toByteArray()
                 }
                 null
             } finally {
@@ -552,7 +583,7 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         scrollable: Boolean,
         out: JSONArray,
     ) {
-        if (out.length() >= MAX_EMITTED) return
+        if (out.length() >= MAX_EMITTED || bounds.isEmpty || ctx.area.quickReject(bounds)) return
         val password = node.isPassword
         val showingHint = node.isShowingHintText
         val rawText = if (password) "" else node.text?.toString().orEmpty()
@@ -594,7 +625,10 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
             if (!node.isEnabled) put("en", false)
             if (clickable) put("cl", true)
             if (scrollable) put("sc", true)
-            if (!password && descText.isNotEmpty()) put("desc", descText.take(160))
+            if (!password && descText.isNotEmpty()) {
+                if (descText==text && text.length>8) put("dt",true)
+                else put("desc",descText.take(160))
+            }
             if (!password && hintText.isNotBlank()) put("ph", hintText.take(160))
             if (row != null) put("row", row)
             if (column != null) put("col", column)

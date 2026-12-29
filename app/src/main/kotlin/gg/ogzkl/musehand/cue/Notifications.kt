@@ -42,8 +42,9 @@ object Notifications {
     /** The foreground-service notification: link state, with Talk, Pause/Resume and Quit. */
     fun link(context: Context, link: AppStatus.Link, paused: Boolean, phase: TalkPhase): Notification {
         val title = when {
-            phase != TalkPhase.IDLE -> context.getString(talkText(phase))
             paused -> context.getString(R.string.link_paused)
+            link != AppStatus.Link.Ready -> context.getString(linkText(link))
+            phase != TalkPhase.IDLE -> context.getString(talkText(phase))
             else -> context.getString(linkText(link))
         }
         val reason = (link as? AppStatus.Link.Retrying)?.reason

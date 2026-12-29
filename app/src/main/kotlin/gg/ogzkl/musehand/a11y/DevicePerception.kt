@@ -25,6 +25,7 @@ internal class DevicePerception(
             !ownerPolicy().paused && !prepVision.constrained() &&
             PilotAccessibilityService.current?.actionGuard?.active != true
     }, { app.actionGate.generation }, { it !in ownerPolicy().blockedPackages }, app.evaluation::page,
+        tieredEnabled = { app.evaluation.capabilityEnabled("tiered_preview") },
         speculative = local::speculative)
 
     init {

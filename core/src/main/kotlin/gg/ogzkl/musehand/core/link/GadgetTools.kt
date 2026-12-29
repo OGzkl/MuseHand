@@ -3,6 +3,7 @@
 
 package gg.ogzkl.musehand.core.link
 
+import gg.ogzkl.musehand.core.command.QueryLimits
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -22,21 +23,21 @@ object GadgetTools {
     const val SCREEN_UPLOAD_PATH = "gadget-data/android-screen.jpg"
 
     private const val RESULT =
-        " Reuse texts; check exec_status, settled and screen_changed. On loop_warning change strategy. Verify with expect_*."
+        " Reuse texts; verify exec_status and expect_*. Replan on loop_warning."
 
     val commands: JsonObject = buildJsonObject {
         tool("camera.capture", "Capture a JPEG of the screen (Android 11+) for icons or images.", 30000,
             optional = {
                 param("quality", "number", "JPEG quality 0.3-0.85 (default 0.78).")
-                param("region", "string", "Optional normalized crop left,top,right,bottom.")
+                param("region", "string", "Normalized crop left,top,right,bottom.")
             })
         tool("phone.run",
-            "Open + known checks: ONE phone.run, one see per label (labels are alternatives). Localized exact text. Answer from verified_checks or independent_checks; unknown means unconfirmed. Never replay completed_steps. Stop before uncertain, sensitive or irreversible actions. [{\"action\":\"open\",\"name\":\"Store\"},{\"action\":\"see\",\"label\":\"Home\"},{\"action\":\"see\",\"label\":\"Categories\"}]. Settings: ${DeviceGuide.example}.$RESULT", 120000,
+            "Batch known same-page fields or predictable transitions in ONE phone.run. Use FILL per unique editor (note title, note body; max 2000 each, total 4000). Confirm save separately. Search: FILL search box + ENTER + SEE result. End with see. Reobserve unknowns. Preserve all requested swipes in order. Open + known checks: ONE phone.run, one see per label (labels are alternatives). Localized exact text. Answer from verified_checks or independent_checks; unknown means unconfirmed. Never replay completed_steps. Stop before uncertain, sensitive or irreversible actions. [{\"action\":\"open\",\"name\":\"Store\"},{\"action\":\"see\",\"label\":\"Home\"},{\"action\":\"see\",\"label\":\"Categories\"}]. Settings: ${DeviceGuide.example}.$RESULT", 120000,
             required = { param("plan", "string", "ADVPILOT 1 ... END or JSON-encoded array, max 16 including checks. See device.guide for recipes.") })
         tool("phone.screen",
-            "For multiple known checks use phone.run with separate see steps. Otherwise read screen dp size and accessibility texts (centre x,y and size w,h). If guide_only, only highlight and wait for the owner. Prefer format=dsl for short refs; request images only when visual layout is needed.", 30000,
+            "For multi-page collection prefer phone.read_list using collection_hint when relevant. For multiple known checks use phone.run with separate see steps. Otherwise read screen dp size and accessibility texts (centre x,y and size w,h). If guide_only, only highlight and wait for the owner. Prefer format=dsl for short refs; request images only when visual layout is needed.", 30000,
             optional = {
-                param("layout", "string", "Optional cards for grouped titles/actions or chat for order and alignment (not identity).")
+                param("layout", "string", "cards for grouped titles/actions or chat for order and alignment (not identity).")
                 param("format", "string", "dsl for screen_dsl with @refs, json (default) for texts, detailed or delta.")
                 param("compact", "boolean", "Collapse list rows and shorten IDs (recommended for lower tokens).")
                 param("detailed", "boolean", "Add roles, list positions and single-use handles.")
@@ -70,7 +71,7 @@ object GadgetTools {
                 param("wait_s", "number", "Fixed delay in seconds (0.1-5); omit to auto-settle.")
             })
         tool("phone.type",
-            "For a known safe search prefer phone.run with fill, enter, see. Type UTF-8 text (Chinese/Japanese/English/emoji) into the focused field, or tap label/x,y first. Use enter=true to submit in one call.$RESULT", 60000,
+            "Known query: ONE phone.type(label='search box',text,enter=true) can open a unique search bar and verify its editor. Otherwise type UTF-8 into focus or tap label/x,y first. Never resend committed text. For known checks use phone.run FILL → ENTER → SEE.$RESULT", 60000,
             required = { param("text", "string", "Exact UTF-8 text to enter.") },
             optional = {
                 param("label", "string", "Tap this label before typing.")
@@ -85,7 +86,7 @@ object GadgetTools {
             })
         tool("phone.key", "Press a key or shortcut (enter, backspace, back, home, recents, notifications, ctrl+a, ctrl+v).$RESULT", 15000,
             required = { param("key", "string", "Key name or modifier combo.") })
-        tool("phone.swipe", "Swipe by direction (down/up/left/right) or dp coordinates.$RESULT", 30000,
+        tool("phone.swipe", "For collecting multiple pages prefer phone.read_list over repeated swipes when a reliable list exists. Preserve explicit swipes. Swipe by direction (down/up/left/right) or dp coordinates.$RESULT", 30000,
             optional = {
                 param("direction", "string", "List direction: down reveals later rows (finger up), up reveals earlier rows; left or right.")
                 param("from_x", "number", "Start x in dp.")
@@ -100,7 +101,7 @@ object GadgetTools {
             optional = {
                 param("name", "string", "Launcher name or package. Use name, page OR uri+package.")
                 param("package", "string", "Exact installed target package for uri.")
-                param("uri", "string", "Allowlist: https://www.zhihu.com/hot, https://www.bilibili.com/v/popular/all, https://www.youtube.com/feed/subscriptions, https://play.google.com/store/apps, https://play.google.com/store/games, geo:lat,lon (Baidu/Google Maps), mailto: (empty Gmail draft). Check via and verify destination.")
+                param("uri", "string", "Allowlist: https://www.zhihu.com/hot, https://www.bilibili.com/v/popular/all, https://www.youtube.com/feed/subscriptions, https://play.google.com/store/apps, https://play.google.com/store/games, https://play.google.com/store/books, https://www.youtube.com/feed/explore, geo:lat,lon (Baidu/Google Maps), mailto: (empty Gmail draft). Check via and verify destination.")
                 param("page", "string", "Direct Settings sub-page: ${gg.ogzkl.musehand.core.command.SystemPage.entries.joinToString { it.wire }}.")
             })
         tool("phone.home", "Go to the Home screen.$RESULT", 30000)
@@ -114,16 +115,17 @@ object GadgetTools {
                 param("text_gone", "string", "Wait until exact label disappears.")
                 param("resource_id", "string", "Wait until resource_id appears.")
                 param("visual_stable", "boolean", "Wait until screen pixels stabilize.")
-                param("timeout_ms", "integer", "Timeout in ms (500..15000).")
+                param("timeout_ms", "integer", "Timeout in ms (${QueryLimits.waitMs}).")
             })
-        tool("phone.read_list", "Find a row using stop_text. Prefer package=com.android.settings for Settings or exact foreground package for cards. Reuse returned rows.", 30000,
+        tool("phone.read_list", "Prefer this for rankings, top N, comparisons and multi-page collection after filters are verified. Start top N at the top. Use collection_hint.params if relevant: foreground package, max_items, max_scrolls. On partial results resume_after the visible anchor with same package, container and direction. Never replace explicitly requested swipes. Use visible rating order if unspecified, cite filters. Deduplicate item_key, verify count, report partial results. Use stop_text to find a row.", 30000,
             optional = {
                 param("package", "string", "Foreground package for bounded collection. Omit for legacy Settings.")
                 param("container", "string", "Exact list path.")
                 param("direction", "string", "up, down or auto (reverse once at list boundary when searching).")
                 param("item_key", "string", "Locate collected card and reobserve before action.")
+                param("resume_after", "string", "Last card key on current page. Repeat package, container and up/down direction. Stop if anchor is missing.")
                 param("max_items", "integer", "Card limit 1..160.")
-                param("timeout_ms", "integer", "Collection budget 500..20000 ms.")
+                param("timeout_ms", "integer", "Collection budget ${QueryLimits.listMs} ms.")
                 param("max_scrolls", "integer", "Maximum scroll steps 0..3 (0..12 with package).")
                 param("stop_text", "string", "Stop early when this text appears.")
             })
@@ -164,18 +166,18 @@ object GadgetTools {
                 optional()
                 if (name == "phone.run") param("resume_from", "string", "Previous operation ID. In the same window within 60s, send the identical plan or its exact remaining WAIT/SEE suffix. Never replay writes.")
                 if (name in expectCapable || name in setOf("phone.run", "phone.home"))
-                    param("format", "string", "Optional dsl for action screen; default json texts.")
+                    param("format", "string", "dsl or json (default).")
                 if (name == "phone.screen" || name in expectCapable || name in setOf("phone.run", "phone.home")) {
                     param("row_limit", "integer", "DSL priority rows, 1..300. Truncation disables delta.")
-                    if (name != "phone.screen") param("since_observation_id", "string", "Optional previous DSL base with format=dsl.")
+                    if (name != "phone.screen") param("since_observation_id", "string", "Prior DSL base (format=dsl).")
                 }
-                if (name in mutations) param("operation_id", "string", "Unique ID per intended write (reuse only on identical retry).")
+                if (name in mutations) param("operation_id", "string", "Unique per write; reuse only on identical retry.")
                 if (name in expectCapable) {
-                    param("receipt", "string", "auto returns short verified receipt on assertion success.")
-                    param("expect_text", "string", "Wait until this exact label appears after the action; returns expect_matched.")
-                    param("expect_gone", "string", "Wait until this exact label disappears; returns expect_matched.")
-                    param("expect_package", "string", "Wait until active package matches; returns expect_matched.")
-                    param("expect_timeout_s", "number", "Assertion wait limit in seconds (0.5..10, default 3).")
+                    param("receipt", "string", "auto: short receipt on verified success.")
+                    param("expect_text", "string", "Wait for exact label; see expect_matched.")
+                    param("expect_gone", "string", "Wait for exact label to vanish; see expect_matched.")
+                    param("expect_package", "string", "Wait for package; see expect_matched.")
+                    param("expect_timeout_s", "number", "Seconds 0.5..10 (default 3).")
                 }
                 if (name == "phone.tap" || name == "phone.type")
                     param("ref", "string", "Single-use @N from screen_dsl or focused_ref. Include observation_id, no other selector. Type requires inp.")

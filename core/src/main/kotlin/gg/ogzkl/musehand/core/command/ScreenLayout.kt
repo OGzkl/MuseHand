@@ -12,7 +12,7 @@ internal object ScreenLayout {
         for (i in items.indices) {
             val it = items[i]
             if (!it.password && !it.editable && !it.focused && it.listKey != null && it.row != null) {
-                groupIndices.getOrPut(RowGroupKey(it.windowId, it.app, it.listKey, it.row, it.column)) { mutableListOf() }.add(i)
+                groupIndices.getOrPut(RowGroupKey(it.windowId, it.app, it.listKey, it.row, it.column ?: it.listColumn)) { mutableListOf() }.add(i)
             }
         }
         val mergedByFirst = hashMapOf<Int, ScreenItem>()
@@ -21,6 +21,10 @@ internal object ScreenLayout {
             if (indices.size <= 1) continue
             val group = indices.map { items[it] }
             if (group.count { it.clickable } > 1) continue
+            if (group.all { it.column == null && it.listColumn == null } &&
+                group.count { it.text.isNotBlank() } >= 3 &&
+                group.maxOf { it.top } < group.minOf { it.bottom } &&
+                group.maxOf { it.left } >= group.minOf { it.right }) continue
             val parts = group.mapNotNull { it.text.trim().takeIf(String::isNotEmpty) }.distinct()
             if (parts.isEmpty()) continue
             val primary = group.firstOrNull { it.clickable } ?: group.first()
@@ -33,7 +37,7 @@ internal object ScreenLayout {
                 clickable = group.any { it.clickable },
                 checked = group.any { it.checked },
                 selected = group.any { it.selected },
-                enabled = group.any { it.enabled },
+                enabled = primary.enabled,
             )
             for (k in 1 until indices.size) dropped.add(indices[k])
         }
@@ -72,7 +76,7 @@ internal object ScreenLayout {
                     bottom = anchor.bottom,
                 )
             } else {
-                item.copy(text = mergedText)
+                item.copy(text = mergedText, selected = item.selected || (TabStrip.isTab(item) && children.any { it.selected }))
             }
         }
     }

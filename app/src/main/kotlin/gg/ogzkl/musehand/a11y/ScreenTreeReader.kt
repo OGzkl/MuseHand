@@ -44,6 +44,8 @@ class ScreenTreeReader(
         var largeVisualSurface = false
         var surfaceBounds: Rect? = null
         var contentTextCount = 0
+        var pruned=0
+        var visited=0
         var systemBarsSkipped = 0
         val contentTopPx = (sizePx.y * 0.12).toInt()
         val contentBottomPx = (sizePx.y * 0.88).toInt()
@@ -83,6 +85,8 @@ class ScreenTreeReader(
             val budget = intArrayOf(MAX_NODES)
             val scope = Scope(bounds, visibleArea, app, density, screenAreaPx, contentTopPx, contentBottomPx)
             collect(root, scope, raw, budget)
+            pruned+=scope.pruned
+            visited+=scope.visited
             if (budget[0] < 0) incomplete = true
             if (scope.largeVisualSurface && !largeVisualSurface) {
                 largeVisualSurface = true
@@ -98,6 +102,8 @@ class ScreenTreeReader(
             }
         }
         if (active != null) packages += active
+        diagnostics?.mark("tree_visited",visited)
+        diagnostics?.mark("tree_pruned",pruned)
         if (systemBarsSkipped > 0) diagnostics?.mark("system_bars_skipped", systemBarsSkipped)
         (service as? PilotAccessibilityService)?.updateWindowState(active, activeWindowId, packages.toSet())
         val protected = ScreenItems.protected(raw)
@@ -129,6 +135,8 @@ class ScreenTreeReader(
         val contentTopPx: Int,
         val contentBottomPx: Int,
     ) {
+        var pruned=0
+        var visited=0
         val idPrefix: String? = app?.let { "$it:id/" }
         var largeVisualSurface = false
         var surfaceBounds: Rect? = null
@@ -156,13 +164,20 @@ class ScreenTreeReader(
         if (!visible && depth > 1 && !scrollable) return
         val box = Rect().also(node::getBoundsInScreen)
         if (!box.isEmpty && !Rect.intersects(box, scope.window)) return
+        scope.visited++
+        val excluded = box.isEmpty || scope.area.quickReject(box)
+        // Only scroll containers clip their children to this box.
+        if (scope.area.isEmpty || excluded && (node.childCount==0 || scrollable && !box.isEmpty)) {
+            scope.pruned++
+            return
+        }
         val collectionItem = node.collectionItemInfo
         val rowIndex = collectionItem?.rowIndex?.takeIf { it >= 0 } ?: row
         val columnIndex = collectionItem?.columnIndex?.takeIf { it >= 0 }
         val rawResId = node.viewIdResourceName
         val resId = rawResId?.takeIf { scope.idPrefix != null && it.startsWith(scope.idPrefix) && it.length <= 120 }
         val container = if (scrollable) path else list
-        if (visible) {
+        if (visible && !excluded) {
             val role = node.className?.toString()?.substringAfterLast('.')?.take(64)
             var preClipped: Rect? = null
             if (!scope.largeVisualSurface && (role in VISUAL_SURFACE_ROLES ||
@@ -211,6 +226,7 @@ class ScreenTreeReader(
         preClipped: Rect? = null,
     ): ScreenItem? {
         val window = scope.window
+        if (bounds.isEmpty || preClipped == null && scope.area.quickReject(bounds)) return null
         val password = node.isPassword
         val showingHint = node.isShowingHintText
         val rawText = if (password) "" else node.text?.toString().orEmpty()

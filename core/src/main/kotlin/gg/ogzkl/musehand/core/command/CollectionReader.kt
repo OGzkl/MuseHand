@@ -41,7 +41,11 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
         val pkg=if(legacy) "com.android.settings" else p.string("package")?.takeIf { it.isNotBlank() } ?: return LinkResult.error("explicit package required")
         val max=limit("max_scrolls",2,if(legacy) 0..3 else 0..12) ?: return LinkResult.error("invalid scroll limit")
         val wanted=limit("max_items",if(legacy) 160 else 80,1..160) ?: return LinkResult.error("invalid item limit")
-        val timeout=limit("timeout_ms",8000,500..20000) ?: return LinkResult.error("invalid timeout")
+        val timeout=limit("timeout_ms",8000,QueryLimits.listMs) ?: return LinkResult.error("invalid timeout: ${QueryLimits.listMs} ms")
+        val resume=p.string("resume_after")
+        if (p.has("resume_after") && (legacy || resume==null || !resume.matches(Regex("[a-f0-9-]{18}")) ||
+                !p.has("container") || p.string("direction") !in setOf("up","down") || p.has("item_key") || p.has("stop_text")))
+            return LinkResult.error("invalid resume anchor")
         val stop=p.string("stop_text")
         val foldedStop=stop?.let(ScreenText::fold)
         val key=p.string("item_key")
@@ -86,6 +90,9 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
         var movedAt=Long.MAX_VALUE
         var moved=0
         var lastTop:Int?=null
+        var retries=0
+        var confirmScroll=false
+        var gaps=0
         var fraction=.67f
         fun reverse():Boolean {
             if (!automatic || reversed || scrolls>=max) return false
@@ -98,8 +105,25 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
         }
         fun finish(reason:String):JsonObject {
             if (invalid()) return LinkResult.error("list interrupted")
+            if (!legacy && stop==null && key==null)
+                phone.taskAdvice?.listEvidence(pkg,rows.map { it.rowText },gaps,uncertain,diag)
             phone.diagnostics?.apply {
                 mark("list_stop",reason)
+                mark("list_observed",rows.size)
+                mark("list_distinct",keyCounts.size)
+                if (!legacy && phone.taskAdvice?.feature("semantic_cards")==true) {
+                    val semanticCount=rows.map { CardModel.identity(it.rowText) }.filter { it.isNotEmpty() }.distinct().size
+                    mark("list_semantic_distinct",semanticCount)
+                    mark("list_identity_conflicts",semanticCount<keyCounts.size)
+                }
+                mark("list_gaps",gaps)
+                mark("list_continuity",when {
+                    gaps>0 || uncertain>0 -> "uncertain"
+                    pages<2 -> "single_page"
+                    else -> "overlapping"
+                })
+                if (p.has("max_items")) mark("list_target_met",keyCounts.size>=wanted && uncertain==0 && gaps==0)
+                mark("list_retries",retries)
                 mark("list_uncertain",uncertain)
                 mark("moved_pages",moved)
                 mark("list_reversed",reversed)
@@ -117,8 +141,14 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
                 put("pages",pages)
                 put("duplicates",duplicates)
                 put("uncertain",uncertain)
+                if (!legacy && gaps>0) put("coverage_uncertain",true)
                 put("merged",merged)
                 put("container",path)
+                if (!legacy && reason in setOf("scroll_limit","unstable","timeout","item_limit","budget")) {
+                    rows.lastOrNull()?.takeIf { keyCounts[it.key]==1 && previous.count { p -> p.key==it.key }<=1 }?.let {
+                        put("resume_after",it.key)
+                    }
+                }
                 put("stopped_by",reason)
                 put("partial",uncertain>0 || reason !in setOf("target_found","item_limit","boundary"))
                 if (reason=="target_found") put("next","read_fresh_screen_before_action")
@@ -126,8 +156,8 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
         }
         while (!invalid()) {
             if (clock.nowMs()>=deadline) return finish("timeout")
-            val event=phone.lastEventMs()
-            val snap=phone.snapshot() ?: run {
+            var event=phone.lastEventMs()
+            var snap=phone.snapshot() ?: run {
                 phone.awaitChange(clock,event,minOf(120L,(deadline-clock.nowMs()).coerceAtLeast(0)))
                 if (invalid() || clock.nowMs()>=deadline) return finish("timeout")
                 diag?.mark("list_read_retry",true)
@@ -147,15 +177,41 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
                 buildJsonObject { put("containers",JsonArray(paths.take(12).map(::JsonPrimitive))) })
             if (current !in paths) return finish("container_changed")
             path=current
-            val cells=items.filter { it.listKey==current }
+            var cells=items.filter { it.listKey==current }
+            // Confirm the same list independently of clocks and image loads outside it.
+            if (!legacy && (confirmScroll || event!=phone.lastEventMs())) {
+                val reason=if(confirmScroll) "quiet_timeout" else "event_during_read"
+                diag?.mark("list_instability",reason)
+                confirmScroll=false
+                var confirmed=false
+                for (delay in listOf(90L,160L)) {
+                    if (clock.nowMs()+delay>=deadline) return finish("timeout")
+                    clock.sleep(delay)
+                    if (invalid()) return LinkResult.error("list interrupted")
+                    retries++
+                    event=phone.lastEventMs()
+                    val fresh=phone.snapshot() ?: continue
+                    if (invalid() || fresh.packageName!=pkg || fresh.incomplete || fresh.protectedContent ||
+                        fresh.keyboardVisible || ScreenSafety.privateWindow(fresh.visiblePackages,pkg) ||
+                        owner().blocksAny(fresh.visiblePackages) || ScreenSafety.risky(fresh.items) ||
+                        fresh.items.any { it.dialogPart!=null }) return finish("unstable")
+                    val next=fresh.items.filter { it.app==pkg && it.windowId==window && it.listKey==current &&
+                        !it.editable && !it.password && it.text.isNotBlank() }
+                    if (next.isEmpty()) return finish("container_changed")
+                    confirmed=!fresh.isLoading() && fresh.visiblePackages==snap.visiblePackages &&
+                        cells.map { it.copy(ref=null) }==next.map { it.copy(ref=null) }
+                    cells=next
+                    snap=fresh
+                    if (confirmed) break
+                }
+                if (!confirmed || clock.nowMs()>=deadline) return finish("unstable")
+                diag?.mark("list_region_verified",true)
+                event=phone.lastEventMs()
+            }
             val top=cells.minByOrNull { it.top }?.row
             if (lastTop!=null && top!=null) diag?.mark("row_delta",top-lastTop)
             lastTop=top
-            val page=cells.groupBy {
-                val column=it.listColumn ?: it.column ?: -1
-                (it.row ?: -(it.centerY/8).toInt()-1) to column
-            }.values.map { nodes ->
-                val sorted=nodes.sortedWith(compareBy<ScreenItem> { it.top }.thenBy { it.left })
+            val page=CardModel.rows(cells).map { sorted ->
                 Card(sorted,sorted.first().listColumn ?: sorted.first().column ?: -1)
             }.let { if (down) it else it.reversed() }
             pages++
@@ -170,8 +226,14 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
             if(previous.isNotEmpty()) moved++
             val overlap=if (previous.isEmpty()) 0 else PageQueries.overlap(previous.map { it.key },page.map { it.key })
             var skip=overlap ?: 0
+            if (pages==1 && resume!=null) {
+                val anchor=page.indices.singleOrNull { page[it].key==resume } ?: return finish("anchor_lost")
+                skip=anchor+1
+                diag?.mark("list_resumed",true)
+            }
             if (overlap==null && legacy) return finish("uncertain_overlap")
             if (overlap==null) uncertain++
+            if (previous.isNotEmpty() && (overlap ?: 0)==0) gaps++
             if (overlap!=null && previous.isNotEmpty()) {
                 val ratio=overlap.toFloat()/page.size
                 phone.diagnostics?.mark("overlap_pct",(ratio*100).toInt())
@@ -195,6 +257,7 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
                 skip=1
                 merged++
                 uncertain--
+                gaps--
             }
             duplicates+=overlap ?: 0
             for (card in page.drop(skip)) {
@@ -219,11 +282,14 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
             if (scrolls>=max) return finish("scroll_limit")
             if (clock.nowMs()>=deadline || invalid()) return finish("timeout")
             val amount=when {
+                !legacy && !search && phone.taskAdvice?.adaptive()==true && previous.isNotEmpty() &&
+                    (overlap ?: 0)==0 -> .35f
                 overlap==null -> .45f
                 search -> if (previous.isEmpty()) .82f else fraction
                 page.size<4 -> .50f
                 else -> fraction
             }
+            diag?.mark("list_step_pct",(amount*100).toInt())
             val at=clock.nowMs()
             if (current.length>512 || !validPath.matches(current)) return finish("invalid_path")
             val accepted=if(legacy) phone.scrollList(window,current,touch)
@@ -237,7 +303,10 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
             movedAt=at
             scrolls++
             previous=page
-            if (!Settle.waitForQuiet(phone,clock,at)) return finish("unstable")
+            if (!Settle.waitForQuiet(phone,clock,at)) {
+                if (legacy) return finish("unstable")
+                confirmScroll=true
+            }
         }
         return LinkResult.error("list interrupted")
     }

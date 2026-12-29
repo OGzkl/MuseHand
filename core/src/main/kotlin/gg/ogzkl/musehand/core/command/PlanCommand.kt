@@ -23,20 +23,44 @@ internal class PlanCommand(
     private val onTimes: (List<Long>) -> Unit,
 ) {
     suspend fun run(p: Params, arrived: Long, op: Operations.Entry): JsonObject {
-        val text = p.planText() ?: return fail("phone.run requires plan")
+        val text = p.planText() ?: run {
+            phone.diagnostics?.mark("plan_parse_error","missing")
+            return fail("phone.run requires plan")
+        }
         val structured = StructuredPlan.looksJson(text)
+        phone.diagnostics?.mark("plan_encoding",if(structured) "json" else "text")
         val plan = try {
             parseDevicePlan(text)
         } catch (e: PlanText.ParseError) {
-            return fail("invalid plan: ${e.message}")
+            phone.diagnostics?.mark("plan_parse_error","syntax")
+            phone.taskAdvice?.retrySearch()
+            PlanAudit.record(text,phone.diagnostics,e.message)
+            return fail("invalid plan: ${e.message}; no steps executed; fix the invalid step before retrying. Use action, label for tap/see, label+text for fill, text for type.")
         } catch (e: IllegalArgumentException) {
-            return fail("invalid plan: ${e.message}")
+            phone.diagnostics?.mark("plan_parse_error","validation")
+            phone.taskAdvice?.retrySearch()
+            PlanAudit.record(text,phone.diagnostics,e.message)
+            return fail("invalid plan: ${e.message}; no steps executed; fix the invalid step before retrying. Use action, label for tap/see, label+text for fill, text for type.")
         }
+        if(structured) PlanAudit.record(text,phone.diagnostics)
         val limit = CommandLimits.planLimitMs(GadgetTools.timeoutSeconds("phone.run") ?: 120.0, clock.nowMs() - arrived)
         val start = clock.nowMs()
         val previous = operations.prepare(op, text, p.string("resume_from"),
             if (p.has("resume_from")) operations.tailKey(plan.steps) else null)
-        phone.diagnostics?.mark("plan_steps",plan.steps.size)
+        phone.diagnostics?.apply {
+            mark("plan_steps",plan.steps.size)
+            mark("plan_fill_count",plan.steps.count { it is Step.Fill })
+            mark("plan_scroll_count",plan.steps.count { it is Step.Scroll })
+            plan.steps.forEachIndexed { index,step ->
+                mark("step_${index+1}_kind",step.javaClass.simpleName)
+            }
+            mark("plan_checks",plan.steps.count { it is Step.See || it is Step.ExpectGone || it is Step.WaitUntil })
+            mark("plan_has_input",plan.steps.any { it is Step.Type || it is Step.Fill })
+            mark("plan_terminal_check",plan.steps.lastOrNull() is Step.See || plan.steps.lastOrNull() is Step.ExpectGone || plan.steps.lastOrNull() is Step.WaitUntil)
+            plan.steps.take(16).forEachIndexed { index, step ->
+                mark("plan_action_$index",step.javaClass.simpleName)
+            }
+        }
         phone.diagnostics?.mark("plan_format", if (structured) "json" else "text")
         val suffix = previous != null && previous.planKey != op.planKey
         val offset = if (suffix) 0 else previous?.completed ?: 0
@@ -50,6 +74,7 @@ internal class PlanCommand(
             op.completed = offset
             op.progress = previous.progress.take(offset)
         }
+        phone.diagnostics?.mark("plan_start_index",offset)
         val executor = PlanExecutor(phone, clock, owner, preparation = preparation, onStep = { index, step ->
             checkTouch()
             phone.diagnostics?.mark("plan_step",index)
@@ -80,6 +105,7 @@ internal class PlanCommand(
             throw e
         }
         preparation?.planEvent(if (report.failedStep==null) "completed" else "replan")
+        report.steps.forEachIndexed { i,r -> phone.diagnostics?.mark("step_${offset+i+1}_result",r.reason.wire) }
         onTimes(report.steps.map { it.ms })
         if (report.failedStep != null) op.progress = op.progress + report.reason.wire
         if (previous != null && (phone.activePackage() != previous.pkg || phone.windowId() != previous.window))

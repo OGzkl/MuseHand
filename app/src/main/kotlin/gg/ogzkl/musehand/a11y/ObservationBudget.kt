@@ -6,6 +6,7 @@ internal class ObservationBudget {
     private var until = 0L
     private var averageRead = 0L
     private var misses = 0
+    @Synchronized fun remaining(now: Long) = (until - now).coerceAtLeast(0L)
     @Synchronized fun allows(now: Long) = now >= until
     @Synchronized fun reset() {
         until = 0

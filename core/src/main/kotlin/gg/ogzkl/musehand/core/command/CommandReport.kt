@@ -65,6 +65,17 @@ internal fun recordResult(result: JsonObject, command: String, arrived: Long, no
             if (command == "phone.run" && !ok && reason != null && reason.matches(Regex("[a-zA-Z]{1,32}")))
                 put("failure_code", "plan_$reason")
             else failureCategory(error)?.let { put("failure_code",it) }
+        if(!ok && error!=null) put("error_class",when {
+            "coordinates require observation_id" in error -> "missing_observation"
+            "invalid plan" in error -> "invalid_plan"
+            "focus" in error -> "focus"
+            "editable" in error -> "not_editable"
+            "stale" in error -> "stale"
+            "ref requires" in error -> "ref_parameters"
+            "ambiguous" in error -> "ambiguous"
+            "missing" in error -> "missing_argument"
+            else -> "other"
+        })
         },
         effect = (body?.get("effect") as? JsonPrimitive)?.content.orEmpty(),
         goalVerified = body?.get("goal_verified") == JsonPrimitive(true), loopWarning = body?.containsKey("loop_warning") == true,
@@ -81,6 +92,9 @@ internal fun recordResult(result: JsonObject, command: String, arrived: Long, no
 
 private fun optimizationMetrics(body: JsonObject?): Map<String,String> = buildMap {
     if (body==null) return@buildMap
+    if (body["collection_hint"] is JsonObject) put("collection_hint","true")
+    if (body["plan_hint"] is JsonObject) put("plan_hint","true")
+    if (body.containsKey("resume_after")) put("resume_offered","true")
     for (k in listOf("pages","moved_pages","scrolls","duplicates","merged","uncertain","remaining_steps","verified_samples","executed_steps","completed_steps","total_steps"))
         (body[k] as? JsonPrimitive)?.intOrNull?.let { put(k,it.toString()) }
     for (k in listOf("reversed","page_verified","plan_verified","route_available","navigation_verified","already_satisfied","expect_matched","partial","stable_read_reused"))

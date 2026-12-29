@@ -23,8 +23,13 @@ internal class ActionCommands(
     private val prepared: ((ScreenSnapshot, List<ScreenItem>, String) -> List<ScreenItem>?)? = null,
 ) {
     /** With [focus], only taps and waits for quiet: `phone.type` reads the field next. */
-    suspend fun tap(p: Params, focus: Boolean = false, onTarget: (ScreenItem) -> Unit = {}): JsonObject {
-        val preT0 = clock.nowMs(); val snap = results.readable()?.also { phone.diagnostics?.mark("pre_action_read_ms", (clock.nowMs() - preT0).coerceAtLeast(0L)) } ?: return fail("could not read screen for label")
+    private val tabHistory = TabHistory()
+
+    suspend fun tap(p: Params, focus: Boolean = false, search: (suspend (ScreenSnapshot,ScreenItem)->JsonObject)?=null, onTarget: (ScreenItem) -> Unit = {}): JsonObject {
+        val preT0 = clock.nowMs()
+        val original = if (!focus && p.has("label")) ReadStamp.of(phone) else null
+        val snap = results.readable() ?: return fail("could not read screen for label")
+        phone.diagnostics?.mark("pre_action_read_ms", (clock.nowMs()-preT0).coerceAtLeast(0L))
         if (snap.incomplete || snap.protectedContent) return fail("incomplete or protected screen")
         val filtered = TargetFilter.used(p)
         if (!TargetFilter.valid(p) || (filtered && listOf("x", "y", "frame_id", "image_x", "image_y").any(p::has)))
@@ -33,13 +38,17 @@ internal class ActionCommands(
         val window = phone.windowId()
         val event = phone.lastEventMs()
         val rotation = phone.rotation()
+        val simpleRef = !focus && listOf("double", "long_press_ms", "desired_checked", "dismiss_popup").none(p::has)
+        val beforeFocus = if (focus) phone.focusedField() else null
         val referenced = if (p.has("ref")) {
             if (!p.has("observation_id") || filtered || listOf("x", "y", "label", "resource_id", "index",
                     "frame_id", "image_x", "image_y", "handle").any(p::has)) return fail("ref requires only observation_id")
-            frames.resolve(p.string("ref"), snap) ?: return fail("stale or invalid ref")
+            frames.resolve(p.string("ref"), snap, simpleRef, simpleRef || focus,beforeFocus) ?: run { if(focus) phone.taskAdvice?.retrySearch(); return fail("stale or invalid ref") }
         } else null
         val bound = p.has("observation_id")
-        if (bound && !frames.claim(p.string("observation_id"), snap, NavigationRegion.selector(p, focus, filtered))) return fail("stale observation")
+        val center=if(bound && simpleRef) SearchRegion.coordinates(p,snap,window) else null
+        if (bound && !frames.claim(p.string("observation_id"), snap, NavigationRegion.selector(p, focus, filtered)
+                ?: referenced?.takeIf { simpleRef && !phone.strictFreshness }?.let { TabStrip.label(snap, it) }, center ?: referenced?.takeIf { simpleRef || focus },beforeFocus)) { if(focus) phone.taskAdvice?.retrySearch(); return fail("stale observation") }
         if (p.has("index") && (!bound || (!filtered && p.label() == null) || p.has("resource_id")))
             return fail("index requires a selector and observation_id")
         if ((p.has("x") || p.has("y")) && p.has("label") && !p.has("resource_id"))
@@ -51,7 +60,7 @@ internal class ActionCommands(
         if (p.has("resource_id") && id.isNullOrBlank()) return fail("invalid resource")
         val visual = p.has("frame_id") || p.has("image_x") || p.has("image_y")
         val raw: Point = if (referenced != null) {
-            if (focus && !referenced.editable) return fail("ref is not editable")
+            if (focus && !referenced.editable) return search?.invoke(snap,referenced) ?: fail("ref is not editable")
             target = referenced
             Point(referenced.centerX, referenced.centerY)
         } else if (p.has("handle")) {
@@ -79,8 +88,9 @@ internal class ActionCommands(
             Point(hit.centerX, hit.centerY)
         } else if (filtered || p.label() != null) {
             val candidates = snap.items.filter { !it.password && TargetFilter.matches(it, p, snap.height) }
-            val found = p.label()?.let { prepared?.invoke(snap,candidates,it) ?: ScreenText.exactMatches(candidates, listOf(it)) } ?: candidates
-            if (found.isEmpty()) return NavigationRegion.missing(p.label(), candidates)
+            val exact = p.label()?.let { prepared?.invoke(snap,candidates,it) ?: ScreenText.exactMatches(candidates, listOf(it)) } ?: candidates
+            val found = if (exact.isEmpty() && simpleRef && !filtered && !phone.strictFreshness) SearchRegion.fallback(p,snap,window) else exact
+            if (found.isEmpty()) return results.missingLabel(snap, original, preT0, p.label(), candidates, !filtered && simpleRef)
             if (found.size > 1 && !p.has("index")) return TargetFilter.ambiguous(found, snap, frames)
             val index = if (p.has("index")) p.int("index")?.takeIf { it.toDouble() == p.number("index") }
                 ?: return fail("invalid index") else 0
@@ -92,6 +102,7 @@ internal class ActionCommands(
             val y = p.number("y")
             if (x == null || y == null) return fail("phone.tap requires x and y, or label")
             if (!bound) return fail("dp coordinates require observation_id")
+            if (center!=null && phone.diagnostics?.snapshot()?.get("search_rematch")=="true") target=center
             Point(x, y)
         }
         if (!raw.x.isFinite() || !raw.y.isFinite()) return fail("invalid coordinates")
@@ -121,9 +132,8 @@ internal class ActionCommands(
         if (window < 0 || window != phone.windowId() || (phone.strictFreshness && event != phone.lastEventMs()) ||
             rotation != phone.rotation() || snap.packageName != phone.activePackage() ||
             owner().paused || owner().blocksAny(phone.visiblePackages())) return fail("screen changed before tap")
-        val beforeFocus = if (focus) phone.focusedField() else null
         val beforeInputEpoch = if (focus) phone.inputEpoch() else 0L
-        if (focus && referenced != null) onTarget(referenced)
+        if (focus && referenced != null) { onTarget(referenced); if (SearchRegion.focused(referenced,snap,phone,beforeFocus)) return LinkResult.ok(JsonObject(emptyMap())) }
         val via = phone.tap(goal.x, goal.y, kind, if (control==null) target else control.item.copy(guardedClick=true)) ?: return fail("tap failed: the touch could not be delivered")
         val fields = mapOf(
             "tapped_x" to JsonPrimitive(goal.x.roundToInt()),
@@ -140,9 +150,10 @@ internal class ActionCommands(
                 Settle.waitForQuiet(phone, clock, start)
             return LinkResult.ok(JsonObject(fields))
         }
-        return results.finish(start, before, fields, fixedMs, expect = assertion, target = target)
+        val callback = if (kind == TapKind.Single && control == null)
+            tabHistory.track(snap, goal, window, start, phone) else null
+        return results.finish(start, before, fields, fixedMs, expect = assertion, target = target, onNavigation = callback)
     }
-
     suspend fun key(p: Params): JsonObject {
         val name = p.string("key")?.trim()?.ifEmpty { null }
             ?: return fail("phone.key requires a valid key name (e.g. enter, backspace, back, ctrl+v)")
@@ -278,7 +289,10 @@ internal class ActionCommands(
         val lookup=clock.nowMs()
         val apps=phone.launcherApps()
         d?.mark("launcher_lookup_ms",clock.nowMs()-lookup)
-        val app = when (val match = AppMatcher.match(apps, if(homeRow) "com.android.settings" else name)) {
+        val direct = AppMatcher.match(apps, if(homeRow) "com.android.settings" else name)
+        val alias = if (direct is AppMatcher.Result.NotFound && name == "红果漫剧") apps.singleOrNull { it.label == "红果免费漫剧" } else null
+        if (alias != null) d?.mark("open_alias", true)
+        val app = alias ?: when (val match = direct) {
             is AppMatcher.Result.Found -> match.app
             is AppMatcher.Result.NotFound -> return fail(notFound(name, match.closest))
         }
@@ -292,11 +306,11 @@ internal class ActionCommands(
             "opened" to JsonPrimitive(app.label), "package" to JsonPrimitive(app.packageName),
             "outcome" to JsonPrimitive("verified"), "reason" to JsonPrimitive("ok"),
         )
-        if (!homeRow && Expectation.from(p)==null) PopupPolicy.afterLaunch(phone,clock,app.packageName) { owner().deferUpdates && !owner().paused }
         if (phone.activePackage()!=app.packageName) return fail("foreground changed after launch")
         val output=if (!homeRow) fields else fields + mapOf("outcome" to JsonPrimitive("foreground_only"),
             "target_label" to JsonPrimitive(name), "next" to JsonPrimitive("find_settings_row"))
-        return results.finish(start, before, output, verified = true, expect = Expectation.from(p))
+        return results.finish(start, before, output, verified = true, expect = Expectation.from(p),
+            deferPackage = app.packageName.takeUnless { homeRow })
     }
 
     private suspend fun waitUntil(ms: Long, test: suspend () -> Boolean): Boolean {
@@ -319,18 +333,7 @@ internal class ActionCommands(
         const val OPEN_WAIT_MS = 8_000L
         const val POLL_MS = 100L
 
-        /** Muse tends to ask for system apps by their English name, which a Japanese phone does not show. */
-        fun notFound(name: String, closest: List<String>): String {
-            val base = "could not open $name: appNotFound"
-            val similar = if (closest.isEmpty()) "" else ". Similar app names on this phone: ${closest.joinToString(", ")}"
-            val hint = if (name.all { it.code < 0x80 }) {
-                ". Use the name shown under the app's icon on this phone, or its package name; system apps may carry a " +
-                    "translated name (設定 for Settings)."
-            } else {
-                ""
-            }
-            return base + similar + hint
-        }
+        fun notFound(name: String, closest: List<String>) = openFailure(name, closest)
 
         fun isOk(result: JsonObject) = result["ok"]?.jsonPrimitive?.boolean == true
     }

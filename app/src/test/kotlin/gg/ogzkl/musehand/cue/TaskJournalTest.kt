@@ -28,6 +28,29 @@ class TaskJournalTest {
         assertEquals(TaskEnd.DONE, outcome.resolve(true))
     }
 
+    @Test fun clarificationPreservesProgressOnlyAcrossExplicitContinuation() {
+        val journal = TaskJournal(RuntimeEnvironment.getApplication())
+        journal.clear()
+        journal.goals("前2部电影")
+        journal.begin()
+        val key = "12345678-1234-1234"
+        journal.collection("list",listOf(key,key),false)
+        assertEquals(setOf("collection"),journal.missing())
+        journal.reply(gg.ogzkl.musehand.core.muse.Interaction.parse("请选择\n1. 评分\n2. 热度"))
+        journal.reply(gg.ogzkl.musehand.core.muse.Interaction.parse("[[hatch_widget:opaque]]"))
+        assertTrue(journal.closeDialogue())
+        assertEquals(2,journal.waiting.value!!.options.size)
+        journal.finish(TaskEnd.WAITING_INPUT)
+        assertFalse(TaskJournal(RuntimeEnvironment.getApplication()).startDialogue())
+        assertTrue(journal.startDialogue())
+        journal.begin()
+        journal.collection("list",listOf(key,"12345678-1234-1235"),false)
+        assertTrue(journal.missing().isEmpty())
+        journal.finish(TaskEnd.DONE)
+        assertFalse(journal.startDialogue())
+        assertEquals(0,journal.countHint().first)
+    }
+
     @Test fun unrelatedSuccessDoesNotEraseAFailure() {
         val outcome = StepOutcome()
         val failure = gg.ogzkl.musehand.core.command.CommandTrace.Entry("phone.tap", false, "tap failed", 100, 10)

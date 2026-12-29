@@ -58,8 +58,14 @@ class ShizukuPhone(
             runCatching {
                 val px = display.sizePx()
                 val density = display.density()
+                val start=android.os.SystemClock.uptimeMillis()
                 val raw = remote.dumpTreeJson(px.x, px.y, density) ?: return@runCatching null
-                parseSnapshot(raw, px.x / density.toDouble(), px.y / density.toDouble())
+                val received=android.os.SystemClock.uptimeMillis()
+                fallback.diagnostics.mark("tree_remote_ms",received-start)
+                fallback.diagnostics.mark("tree_json_chars",raw.length)
+                parseSnapshot(raw, px.x / density.toDouble(), px.y / density.toDouble()).also {
+                    fallback.diagnostics.mark("tree_decode_ms",android.os.SystemClock.uptimeMillis()-received)
+                }
             }.getOrNull()
         }
         fallback.diagnostics.outcome("tree",shizuku!=null,android.os.SystemClock.uptimeMillis())
@@ -234,7 +240,15 @@ class ShizukuPhone(
         val fast = runCatching {
             val capture: suspend () -> Screenshot? = {
                 withContext(Dispatchers.Default) {
-                    val bytes = remote.captureJpegFitted(
+                    val eval=(appContext as MuseHandApp).evaluation
+                    val gpu=eval.running.value && !eval.automatic.value && eval.capabilityEnabled("gpu_capture")
+                    val report=runCatching { remote.measuredCapture(ShotRequest.CAPTURE_SIDE,ShotRequest.TARGET_SHORT_SIDE,
+                        (request.quality*100).toInt().coerceIn(1,100),request.budget,request.reduceResolution,gpu) }.getOrNull()
+                    val bytes = if(report!=null) {
+                        for(k in listOf("capture_us","scale_us","jpeg_us")) fallback.diagnostics.mark(k,report.getLong(k))
+                        fallback.diagnostics.mark("scale_backend",report.getString("backend") ?: "failed")
+                        report.getByteArray("jpeg") ?: return@withContext null
+                    } else remote.captureJpegFitted(
                         ShotRequest.CAPTURE_SIDE,
                         ShotRequest.TARGET_SHORT_SIDE,
                         (request.quality * 100).toInt().coerceIn(1, 100),
@@ -290,7 +304,8 @@ class ShizukuPhone(
                     enabled = o.optBoolean("en", true),
                     clickable = o.optBoolean("cl", false),
                     scrollable = o.optBoolean("sc", false),
-                    description = o.optString("desc", "").ifEmpty { null },
+                    description = if (obj.optInt("tree_format")==2 && o.optBoolean("dt") && !o.optBoolean("pw"))
+                        o.optString("text","").take(160) else o.optString("desc", "").ifEmpty { null },
                     placeholder = o.optString("ph", "").ifEmpty { null },
                     row = if (o.has("row")) o.optInt("row") else null,
                     column = if (o.has("col")) o.optInt("col") else null,

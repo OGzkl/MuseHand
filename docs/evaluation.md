@@ -1,5 +1,60 @@
 # MuseHand 真机压测
 
+## 离线性能验证与手动对话回归
+
+用 LocalFlowDeviceTest 在独立 ScrollView 上检查计划断言、两屏重叠去重、四次手动滑动。OfflineAdviceDeviceTest 只读取本地工具注册表。TaskAdviceTest 覆盖同评分分离节点、回滑和筛选过期。以上测试不提交在线任务。
+
+- 工具注册记录 commands_v2_bytes、guide_bytes，按实际 JSON 和指南 UTF-8 计算，不等同于每轮模型上下文。
+- 对照时一次只切换一项。手动压测可禁用 graded_audit、region_wait、tail_preheat、evidence_finish、semantic_cards、adaptive_list 等功能。日常自动记录沿用默认设置。
+- 页面性能按命令看 read_ms、settle_ms、vision_ms 和 duration_ms。前几项会重叠。tree_remote_ms 包含远端构树、序列化及传输，tree_decode_ms 是客户端解析，tree_json_chars 为字符数。sample_avoided 表示快照有效期间跳过后台采样。
+- 采集先核对 identity_source、filter_reused、observed_unique、possible_gaps。目标包、窗口、容器变化时重新核验筛选。反向滑动保留累计观测，未确认完整覆盖时不得当作严格排名。
+- note_intent 区分读取、比较、验证、创建、更新。note_visible_ranks 和 note_matched_titles 只说明编号和标题证据，不能证明评分或排名完全一致。保留未核验状态，不自动重试写入。
+- 用 node tools/SessionMetrics.cjs baseline.jsonl current.jsonl 处理导出文件。分别比较同任务的工具请求数、建议送达、三次内采用率、缺失回传、失败、用户接管、总耗时与尾部等待。离线回放不会重发工具。
+
+## 多步任务工具回归
+
+用同一手机、相同账号和原始任务描述，保持自动记录开启。在线任务可能创建真实笔记，测试类默认跳过，每次需指定 live=yes 和单个 scenario。LiveCollectionTest 走首页文字控制器，场景包括 ranking_note、calculator、settings、movies、trending、comparison、news、multi、swipes、popup。单独记录初始页面、登录状态、分类筛选和是否有已有笔记。人工接管或网络中断的会话单列，不静默重发。
+
+1. 先运行本地 TaskAdviceTest、LocalFlowDeviceTest 和 EvaluationDeviceTest，再在设备解锁、无障碍服务已绑定、连接就绪时提交真实需求。
+2. begin 保存工具表及指南指纹、注册时间和已连接状态。注册握手不代表服务端向模型展示了全部工具。新文案需重新连接注册。
+3. command.optimization 中 task_stage、target_items、explicit_swipe 来自用户任务和工具状态。run_eligible 与 collection_eligible 按候选响应计；recommendation_skip 记录未发送原因。无唯一可信容器的卡片仅供观察。首屏和两次有效滑动后可推荐，再次相同建议受 12 秒冷却限制。
+4. device_result 中 plan_hint_sent 和 collection_hint_sent 记录成功回传，不能证明模型读取。ai_request 为实际采用的唯一计数来源。SessionMetrics.cjs 的 tools 分组返回 calls、eligibleResponses、sent、next、within3 与 adoptionRate。后三次采用率按送达提示计，不能推断因果。旧日志缺少送达字段时采用率为空。
+5. remoteAndNetworkMs 统计设备回传至下一请求的时间。核对 end 的 turn_ms、device_busy_ms、command_gap_ms、last_reply_to_end_ms 和 pending_at_end。比较时同时检查调用数量和失败类别。
+6. present/visible 数量只是观测证据。observed_unique、possible_gaps 与 list_distinct、list_gaps 分别来自被动页面观测和主动采集。plan_action_N 仅记录动作类型；plan_followup_read 表示后续同应用读屏。note_numbered、note_count_match 与 note_content_reobserved 区分编辑框回读和退出编辑后再次观察。最终持久化及榜单口径需独立核对。
+7. 通过手动压测实验项可关闭 task_advice、batch_hint、collection_hint、swipe_progress、adaptive_list、semantic_cards。关闭新建议时保留原有工具。无服务端配合时不替换指令，不在后台主动滚动或写入。
+
+## Muse 追问与跨轮采集
+
+文字和语音共用回复识别。沿用原有请求、工具参数和回执。公开榜单未指定排序时，设备指南建议采用可见评分并注明筛选条件。模型是否采纳取决于服务端。所有敏感操作仍需遵循原有确认规则。
+
+- 收到明确选择、确认、补充请求或 hatch_widget 标记时记录 interaction，字段为 kind_hint、widget、option_count。组件引用不作为命令，也不请求未知回调。明文编号选项最多显示八个，点击只填草稿，option_draft.index 从零开始。
+- 等待答复的轮次以 WAITING_INPUT 结束。十分钟内在同一进程、同一记录批次续答，下一轮 begin.relation 为 user_reply，沿用 flow_id。统计完整任务时按 flow_id 聚合，以最终轮次判断结果。新任务按钮只重置本地关联。重启后保留上轮结果，不恢复选项。
+- phone.read_list 成功返回的卡片按应用、容器和 item_key 去重，最多保留 500 个键。collection_progress 记录 unique、added、target、uncertain。明确数量目标且已有卡片时，数量不足或重叠不确定会影响完成判定。卡片数不能证明内容符合筛选要求或笔记已保存。单独读屏和滑动不推算条目数。
+- 用 MuseInteractionDeviceTest 回放分条问题和匿名组件，核对续答、去重、另开任务和 JSONL 导出。测试使用隔离存储，不发送线上请求。SessionMetrics.cjs 的 interaction 与 collection 分组按轮次汇总，跨轮累计值不可直接相加。
+
+## 执行质量对照
+
+同一业务目标、相同初始页面和策略分别导出两份 JSONL，运行 `node tools/SessionMetrics.cjs before.jsonl after.jsonl`。结果按输入顺序排列，第二份中同策略的 `changeFromFirst` 为后减前。脚本不推断任务是否相同。检查样本量、未结束任务、标注率和遗漏回包后再解释差异。用 `node --test tools/SessionMetrics.test.cjs` 验证统计口径。
+
+| 指标 | 解释 |
+|---|---|
+| swipes | 所有已记录的独立滑动。用户指定的相同手势也逐条计数，不由次数判定失败 |
+| hintsSent / runAfterHint | 已发回计划建议的次数及紧接着执行 phone.run 的次数，不能证明建议导致了调用 |
+| runRequests | AI 实际请求的批量计划次数，未执行的请求也计入 |
+| gapMs / ms.inter | 指令执行区间之间的单次间隔和每会话合计，无法仅靠端侧区分网络、推理和编排 |
+| ms.busy / ms.afterAction | 与会话时间相交的指令执行区间并集和末指令后等待。原 ms.device 为各指令耗时相加 |
+| ms.tail | 最后回复至结束，期间可能仍在操作。保留旧字段便于对照 |
+| missingOrUnsent / retries | 未匹配到成功发送结果的请求和重连分类。未发回不代表未执行，写操作先查询原 operation_id |
+| timing | 确认、注入、启动、采样等分位值。阶段可重叠，未覆盖时间估计不代表具体原因 |
+
+JSONL 保留 dispatch_ms 时间戳并增加明确命名的 dispatch_at_uptime_ms。dispatch_duration_ms 为点击后端发出至返回的间隔，guard_wait_ms 为本地确认回调耗时。重连原因只保留类别，不写原始错误正文。人工标注才参与业务成功率；未标注、部分完成和未验证分别看待。
+
+## 采集与手势
+
+普通 phone.swipe 每次独立派发。相同意图的网络重试复用 operation_id，主动重复动作使用不同编号。phone.read_list 仅在显式请求时运行，不代替连续滑动。指定 package 后，遇到非列表区域刷新时最多进行两次只读复核，不重放已注入动作。部分结果可带 resume_after，仅当原方向、容器及该条目仍可确认时才继续。调用方沿用原 package、container、direction（up 或 down），将返回的键传入 resume_after。该键仅定位当前可见页，不是持久会话凭证。锚点消失或不唯一时返回 anchor_lost，重新读屏后再决定。未提供新参数的旧调用保留原入口。
+
+phone.wait 支持 100～15000 ms，也可单独传 visual_stable=true。显式列表采集预算为 500～20000 ms。invalid_timeout_range 表示请求越界，wait_condition_timeout 表示条件实际未满足。
+
 ## 连续感知对照
 
 保持相同起始页面、设备、网络、应用版本和权限，交替运行 BASELINE 与 AUTO。日常使用在详情里选智能或高性能，手动压测以压测策略为准。手机开始执行任务后启动感知，任务停止、暂停或无障碍断开时清理。发出需求后至第一条设备指令前不主动读取其他应用。兼容模式维持原有按需读取。
@@ -70,3 +125,22 @@ JSONL 的 strategy 表示实验策略，prediction 事件区分 predicted、pred
 - summary 的 elapsed_ms 沿用本地任务计时，local_ms 是排队外的命令耗时合计。命令 duration_ms 含排队。read_ms、settle_ms、vision_ms、image_ms 可能重叠，不能直接相加。bytes 仅为观测字段的 UTF-8 序列化字节，不含图片或协议封装。不能据此得出实际 Token 和云端推理耗时。
 - 最新批次统计按已记录的命令计算。时间范围按滚动天数。任务 P95 仅含正耗时样本，相邻两批各至少 20 个有效耗时且上升超过 20% 时提示复查。heap_bytes 为进程 Java 堆使用量，thermal 为可用时的系统热状态，battery_pct 是整机电量快照。
 - 记录限本机私有目录，默认不备份。队列上限 2048，按批次记录丢失计数。启动记录、刷新和每 500 事件执行保留检查。最多 30 天、5000 个任务、约 10 万条事件，超限时旧时间线可能不完整。长测分批及时导出。文件含时间和设备性能特征，分享前复核。
+
+### 导航识别与断线回归
+
+用同一手机、同一优化级别及首页起点对比。运行 `node tools/SessionMetrics.cjs before.jsonl after.jsonl`。仅在本地处理已授权的详细记录，输出统计值，避免分享含原文的文件。
+
+- 按 batch 与 flow_id 关联 begin 和 end。相同文本在 LOST 后两分钟内重提会记为 retry。DONE 后 1.5 秒内没有新需求的工具片段记为 possible_continuation。保留独立任务和原始结果，候选关联需核对，不能把最后一个 DONE 当作整段业务成功。语音和跨进程重试不依据内容自动关联。
+- longWaitMs 统计至少 5 秒的首条指令等待、指令间隔及最后动作后的等待。reconnectMs 从首次 retrying 到 connected 计算。等待可能包含网络与调度，不能直接解释为模型推理时间。
+- tab_cells、tab_named、tab_selected、raw_nodes 和 output_nodes 为数量。tab_ocr 表示尝试局部识别，检查 ocr_unavailable 与实际视觉结果确定是否得到内容。tab_result 只判定已点击的标签是否选中，different 表示另一标签被选中，unknown 不计入首次选择率分母。blockedTaps 只统计过期拦截。是否点错用户目标及是否误拦需要核对需求和前后页面。
+- 压测中每次用户要求的滑动使用独立 operation_id，同一编号仅用于网络重传。plan_hint 只建议只读检查，是否调用 phone.run 由 Muse 决定。
+- 真机用例 LiveNavigationDeviceTest 默认跳过。只在用户授权真实创建笔记、手机解锁、无障碍已绑定、服务已配对、记录开启的条件下，用 instrumentation 参数 liveRankingNote=yes 显式启用。测试发出原始需求，等待空闲。测试通过仅代表请求生命周期完成，需另核对热榜页面、前十条顺序、保存后回读及连接恢复。测试框架退出可能中断服务，应复核绑定。
+- 旧版基线取同一次重发到进入热榜约 50 秒，其中第二次打开知乎到正确点击热榜共 17 条指令、5 次 stale、2 次进入故事。首次 LOST 单独统计。测试集构造的七列布局仅用于验证标签、坐标和引用，不能折算成真机耗时。
+
+### 动作耗时与复用
+
+- 用同一设备、策略、启动页面及相同任务各运行多轮。比较读取次数、累计读取时间、稳态探测次数和耗时、从最后动作到结束的时间、目标达成率、被拦截输入及指令间隔。稳态可能包含读屏，不能把二者相加。
+- action_preview 表示发布了可复用的动作后快照，真正命中还需检查后续 hit。动作前的快照不会跨输入直接发布。probe_backoff_ms 是昂贵读屏后的最小探测间隔，并非新增睡眠时间。launch_refresh 表示启动空白页在收到变化事件后进行了有界刷新。
+- recovery_screen 表示普通标签未找到时随失败返回了小型安全页面，原点击仍为失败且禁止自动重发。hint_deduplicated 表示同应用同内容的只读计划提示在 12 秒内被去重。比较这两类事件后的下一条指令才能判断有无减少往返。
+- 更新、内测和评分弹窗沿用原开关，只覆盖启动时能够严格识别的标准对话框。观察 popup 的 manual_or_unknown、defer_attempt、deferred_verified、unverified 及 popup_ms。不把尝试次数当成已成功关闭的次数。
+- 收尾提前的前提是手机空闲、没有未完成目标、最后动作经过验证，且有当前轮的完成或安静期信号。任务切分、人工接管、无结束信号和失败恢复需要单独复核。

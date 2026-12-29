@@ -32,13 +32,46 @@ internal class TypeCommand(
         val x = p.number("x")
         val y = p.number("y")
         val initialPackage = phone.activePackage()
-        val initialWindow = phone.windowId()
+        var initialWindow = phone.windowId()
+        var local:LocalSearch.Editor?=null
         var requestedField: ScreenItem? = null
         if (!p.has("ref") && label == null && x == null && y == null && (p.has("index") || p.has("observation_id")))
             return fail("missing focus target")
-        if (p.has("ref") || label != null || x != null || y != null) {
+        val searchLabel=label!=null && SearchRegion.entryLabel(listOf(label)) &&
+            !TargetFilter.used(p) && listOf("x","y","ref","observation_id","index","resource_id","handle","frame_id","image_x","image_y").none(p::has)
+        val key=phone.taskAdvice?.takeEditor()
+        val prepared=key?.takeIf { label==null && x==null && y==null &&
+            !p.has("ref") && it.valid(phone,clock.nowMs()) }
+        val shown=if(prepared!=null || (searchLabel && phone.taskAdvice?.feature("local_search")!=false)) results.readable() else null
+        if(prepared!=null) {
+            val bar=shown?.let { SearchRegion.entry(it,initialWindow) }
+            if(bar==null || !bar.editable || !prepared.matches(bar) || !prepared.valid(phone,clock.nowMs()))
+                return fail("prepared editor changed; observe again")
+            phone.diagnostics?.mark("local_flow","prepared")
+            local=LocalSearch(phone,clock).acquire(shown,650)
+                ?: return fail("no verified search editor")
+            requestedField=requireNotNull(local).item
+        }
+        if(searchLabel && shown!=null && SearchRegion.entry(shown,initialWindow)!=null && shown.packageName==initialPackage &&
+            shown.items.none { it.text==label && it!=SearchRegion.entry(shown,initialWindow) && (it.editable || it.clickable) }) {
+            phone.diagnostics?.mark("local_flow","type")
+            local=LocalSearch(phone,clock).acquire(shown)
+                ?: return fail("search editor unavailable; read screen before retry",fields+("stage" to JsonPrimitive("focus")))
+            initialWindow=requireNotNull(local).window
+            requestedField=requireNotNull(local).item
+        } else if (p.has("ref") || label != null || x != null || y != null) {
             if (!p.has("ref") && label == null && (x == null || y == null)) return fail("phone.type needs both x and y, or a label, to tap first")
-            val tapped = actions.tap(p, focus = true) { requestedField = it }
+            val tapped = actions.tap(p, focus = true, search = search@{ snap,ref ->
+                if(phone.taskAdvice?.canPrepareSearch()!=true || phone.activePackage()!=initialPackage ||
+                    phone.windowId()!=initialWindow || SearchRegion.entry(snap,initialWindow)!=ref)
+                    return@search fail("ref is not editable")
+                phone.diagnostics?.mark("local_flow","reference")
+                val editor=LocalSearch(phone,clock).acquire(snap) ?: return@search fail("no verified search editor")
+                initialWindow=editor.window
+                requestedField=editor.item
+                local=editor
+                gg.ogzkl.musehand.core.link.LinkResult.ok(JsonObject(emptyMap()))
+            }) { requestedField = it }
             if (!ActionCommands.isOk(tapped)) return withStage(tapped, "focus")
             tapped["payload"]?.jsonObject?.let { payload ->
                 payload["tapped_x"]?.let { fields["tapped_x"] = it }
@@ -59,6 +92,8 @@ internal class TypeCommand(
                 phone.diagnostics?.mark("focus_requested", true)
             }
         }
+        if(p.has("ref") && key!=null && requestedField!=null && key.valid(phone,clock.nowMs()) &&
+            key.matches(requireNotNull(requestedField))) phone.diagnostics?.mark("prepared_ref",true)
         val field = (requestedField?.let { awaitReferencedField(it, initialPackage, initialWindow, methods, p.flag("clear") == true) }
             ?: existing)
             ?: return fail("no text field has focus: tap the field first (give x,y or label)", fields + ("stage" to JsonPrimitive("focus")))
@@ -76,7 +111,17 @@ internal class TypeCommand(
             fields["length"]=JsonPrimitive(PlanChars.length(text))
             return results.finish(start,before,fields,expect=Expectation.from(p))
         }
-        val outcome = typer.type(field, text, methods, p.flag("clear") == true)
+        phone.diagnostics?.mark("field_focus",if(requestedField!=null) "matched" else "current")
+        if(local!=null && field.text.isNotEmpty() && field.text!=text && p.flag("clear")!=true)
+            return fail("search editor already contains text; verify before replacing")
+        val reuse=local!=null && field.text==text
+        if(local!=null && (phone.touchEpoch()!=local?.touch || phone.windowId()!=initialWindow))
+            return fail("search editor changed")
+        if(reuse) fields["already_satisfied"]=JsonPrimitive(true)
+        if(reuse) phone.diagnostics?.mark("local_skip_write",true)
+        val outcome = if(reuse) TextTyper.Outcome(null,true) else typer.type(field, text, methods, p.flag("clear") == true)
+        phone.diagnostics?.mark("field_committed",outcome.committed)
+        if(local!=null && outcome.committed) phone.diagnostics?.mark("local_stage","filled")
         fields["method"] = JsonPrimitive(outcome.method?.wire ?: methods.first().wire)
         fields["length"] = JsonPrimitive(PlanChars.length(text))
         fields["committed"] = JsonPrimitive(outcome.committed)
@@ -92,11 +137,19 @@ internal class TypeCommand(
         if (!field.password && initialPackage in setOf("com.miui.notes", "com.google.android.keep",
                 "com.huawei.notepad", "com.android.notes", "com.samsung.android.app.notes") &&
             phone.activePackage() == initialPackage && phone.windowId() == initialWindow &&
-            phone.reread(field)?.let { !it.password && it.ref == field.ref && it.text.contains(text) } == true)
+            phone.reread(field)?.let { !it.password && it.ref == field.ref && it.text.contains(text) } == true) {
             phone.diagnostics?.mark("note_readback", true)
+            phone.taskAdvice?.note(initialPackage,text,phone.diagnostics,clock.nowMs())
+        }
         if (p.flag("enter") == true) {
-            val current = phone.reread(field)
-            val via = current?.let { phone.enter(it) }
+            val current = if(local!=null) LocalSearch(phone,clock).confirmed(requireNotNull(local),text) else phone.reread(field)
+            val queryMatches=current!=null && !field.password && !current.password && current.ref==field.ref &&
+                current.text==text && phone.activePackage()==initialPackage && phone.windowId()==initialWindow
+            phone.diagnostics?.mark("query_readback",queryMatches)
+            val via = current?.takeIf { phone.activePackage()==initialPackage && phone.windowId()==initialWindow &&
+                (field.ref==null || it.ref==field.ref) }?.let { phone.enter(it) }
+            if(via!=null && queryMatches) phone.taskAdvice?.committedQuery(initialPackage,text,clock.nowMs())
+            if(local!=null) phone.diagnostics?.mark("local_stage",if(via!=null) "submitted" else "submit_blocked")
             fields["enter_sent"] = JsonPrimitive(via != null)
             if (via == null) {
                 fields["stage"] = JsonPrimitive("enter")

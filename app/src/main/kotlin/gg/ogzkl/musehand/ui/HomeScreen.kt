@@ -61,12 +61,24 @@ fun HomeScreen(setup: SetupState, onDetails: () -> Unit, onSetup: () -> Unit, on
             "accessibility=" + setup.accessibility + " paired=" + setup.paired + " running=" + running)
     }
     val remaining = listOf(setup.microphone, setup.notifications, setup.battery).count { !it }
-    val home = HomeModel.of(HomeInputs(setup.essentials, remaining, link, phase, policy.paused, running, working, setup.microphone))
+    val inputs = HomeInputs(setup.essentials, remaining, link, phase, policy.paused, running, working, setup.microphone)
+    val device by app.status.devicePhase.collectAsState()
+    val complete by app.status.turnComplete.collectAsState()
+    val quiet by app.status.quietTurn.collectAsState()
+    val home = HomeModel.of(inputs)
         .let { model ->
             if (model.primary == Primary.SETUP && setup.agreed && setup.accessibility && !setup.paired)
                 model.copy(phase = R.string.link_not_paired, primary = Primary.PAIR)
             else model
         }
+    val display = inputs.displayPhase(home.phase, device, complete || quiet)
+    var longWait by remember(display) { mutableStateOf(false) }
+    LaunchedEffect(display) {
+        if (display == R.string.talk_thinking || display == R.string.home_wait_next) {
+            delay(8_000)
+            longWait = true
+        }
+    }
     LaunchedEffect(banner) {
         val shown = banner ?: return@LaunchedEffect
         delay(3000)
@@ -77,6 +89,12 @@ fun HomeScreen(setup: SetupState, onDetails: () -> Unit, onSetup: () -> Unit, on
     val intro by app.motion.home.collectAsState(initial = HomeMotion.Waiting)
     val name by app.pairing.portrait.displayName.collectAsState()
     val end by app.journal.end.collectAsState()
+    val prompt by app.journal.waiting.collectAsState()
+    LaunchedEffect(prompt) {
+        val pending = prompt ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(app.journal.remainingWait())
+        app.journal.expire(pending)
+    }
     val portrait by app.pairing.portrait.face.collectAsState()
     val draft by app.status.draft.collectAsState()
     val textInFlight by app.status.textInFlight.collectAsState()
@@ -109,11 +127,22 @@ fun HomeScreen(setup: SetupState, onDetails: () -> Unit, onSetup: () -> Unit, on
         textInFlight = textInFlight,
         phaseOverride = when {
             policy.paused && end == gg.ogzkl.musehand.cue.TaskEnd.HANDOFF -> R.string.wait_owner
-            working && !policy.paused -> R.string.home_phase_working
-            ready -> R.string.home_phase_ready
-            else -> home.phase
+            ready && prompt != null && device == gg.ogzkl.musehand.DevicePhase.IDLE -> when (prompt?.kind) {
+                "choice" -> R.string.wait_muse_choice
+                "confirm" -> R.string.wait_muse_confirm
+                "detail" -> R.string.wait_muse_detail
+                else -> R.string.wait_muse_input
+            }
+            longWait -> R.string.home_wait_long
+            ready && device == gg.ogzkl.musehand.DevicePhase.IDLE -> R.string.home_phase_ready
+            else -> display
         },
         composer = if (setup.agreed && setup.paired) ({
+            if (ready && !textInFlight) prompt?.let { pending ->
+                InteractionBar(pending,app.journal.countHint(),draft.isBlank(), { label ->
+                    if (app.status.draft.compareAndSet(draft,label)) app.evaluation.choice(pending.options.indexOf(label))
+                }, { app.journal.newTurn() })
+            }
             MessageBar(draft, ready && !textInFlight, { app.status.draft.value = it }, {
                 if (MuseLinkService.instance?.talk?.sendText() != true)
                     android.widget.Toast.makeText(context, R.string.text_busy, android.widget.Toast.LENGTH_SHORT).show()

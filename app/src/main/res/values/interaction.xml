@@ -1,0 +1,15 @@
+<resources>
+    <string name="wait_muse_input">Waiting for your reply</string>
+    <string name="wait_muse_choice">Choose or type a response</string>
+    <string name="wait_muse_detail">More information needed</string>
+    <string name="wait_muse_confirm">Confirmation needed</string>
+    <string name="widget_manual">Reply to Muse by text or voice</string>
+    <string name="dialogue_new_task">New task</string>
+    <string name="card_target">%1$d distinct cards, target %2$d</string>
+    <string name="card_count">%1$d distinct cards</string>
+    <string name="option_draft">Options fill the draft. Review before sending.</string>
+    <string name="option_selected">Selected %1$s</string>
+    <string name="continue_previous">Your reply will continue the previous task</string>
+    <string name="no_collection">Could not verify the requested number of distinct items.</string>
+    <string name="no_note_read">Could not verify the requested note contents.</string>
+</resources>

@@ -30,7 +30,7 @@ internal class ScreenCommands(
     internal var retryLabelHash: Int? = null
     internal var retryVision = false
     internal var icons: IconSample? = null
-
+    private val tabBudget = TabOcrBudget()
     suspend fun sample(snap: ScreenSnapshot): IntArray? {
         val state = frames.state(snap) ?: return null
         val v = VisionRequest(false, null, true, false, emptyList(), Point(snap.width, snap.height), "wait", highDetail = true)
@@ -81,6 +81,7 @@ internal class ScreenCommands(
             phone.diagnostics?.mark("serialize_ms", (clock.nowMs() - t0).coerceAtLeast(0L))
             payload["texts"] = texts
             payload["truncated"] = JsonPrimitive(snap.incomplete || (!compact && texts.size < snap.items.size))
+            phone.diagnostics?.mark("output_nodes",texts.size)
             payload["retained"] = JsonPrimitive(texts.size)
         }
         if (layout != null && initial != null) payload["layout"] = VisualEvidence.layout(snap, layout)
@@ -107,12 +108,14 @@ internal class ScreenCommands(
         val autoVisual = !routed && initial != null && speed == ActionSpeed.BALANCED && layout == null &&
             !compact && !detailed && listOf("ocr", "vision", "compare_frame_id", "include_image", "upload",
                 "since_observation_id", "ocr_region").none(p::has)
-        val retryOcr = retryVision && initial != null && !snap.incomplete && !snap.protectedContent &&
+        val tabRegion = TabStrip.inspect(snap, phone.diagnostics)
+        phone.diagnostics?.mark("raw_nodes",snap.items.size)
+        val retryOcr = (retryVision || compact && tabRegion != null) && initial != null && !snap.incomplete && !snap.protectedContent &&
             !snap.keyboardVisible && !snap.isLoading() && !ScreenSafety.risky(snap.items) &&
             snap.items.none { it.password || it.isActiveInput() || it.dialogPart != null || ScreenSafety.yellowAction(it) != null } &&
             !ScreenSafety.privateWindow(snap.visiblePackages,snap.packageName) && layout == null && !routed &&
-            listOf("ocr","vision","compare_frame_id","upload","include_image","ocr_region","since_observation_id","auto_route").none(p::has)
-        if (retryOcr) phone.diagnostics?.mark("retry_ocr",true)
+            listOf("ocr","vision","compare_frame_id","upload","include_image","ocr_region","since_observation_id","auto_route").none(p::has) && (retryVision || tabBudget.allow(key,clock.nowMs()))
+        if (retryOcr) phone.diagnostics?.mark(if (tabRegion != null) "tab_ocr" else "retry_ocr",true)
         val autoOcr = retryOcr || route=="ocr" || autoVisual && (snap.visualFallbackSuggested || snap.items.isEmpty())
         val unlabeledIcons = snap.items.filter { it.clickable && it.text.isBlank() &&
             it.description.isNullOrBlank() && !it.password && !it.editable }
@@ -129,7 +132,7 @@ internal class ScreenCommands(
         val inline = if (routed) route=="image" else p.flag("include_image") ?: (!adaptive && (speed == ActionSpeed.STABLE ||
             (speed == ActionSpeed.BALANCED && needsVisual && !toVm)))
         val highDetailVision = p.has("compare_frame_id") || snap.visualFallbackSuggested || retryOcr
-        val vision = if (inspect || ocr) VisionRequest(ocr, if (autoOcr) snap.visualRegion else p.string("ocr_region"), inspect, inline || toVm,
+        val vision = if (inspect || ocr) VisionRequest(ocr, if (retryOcr && tabRegion != null) tabRegion else if (autoOcr) snap.visualRegion else p.string("ocr_region"), inspect, inline || toVm,
             snap.items.filter { it.app == snap.packageName && it.windowId == initial?.window && it.enabled &&
                 it.clickable && it.text.isBlank() && !it.editable && !it.password }.take(16),
             Point(snap.width, snap.height), key, highDetail = highDetailVision) else null
@@ -221,7 +224,7 @@ internal class ScreenCommands(
         })
         if (initial!=null && frames.valid(initial)) results.navigation.suggest(p,initial,snap,payload)
         if (initial != null && frames.valid(initial, true) && !p.has("since_observation_id"))
-            PlanHint.attach(snap, payload, owner())
+            results.hints.attach(snap, payload, owner(), phone)
         return LinkResult.ok(JsonObject(payload))
     }
 

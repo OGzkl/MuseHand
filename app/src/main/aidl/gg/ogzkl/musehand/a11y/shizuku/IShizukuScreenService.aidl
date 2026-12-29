@@ -1,5 +1,7 @@
 package gg.ogzkl.musehand.a11y.shizuku;
 
+import android.os.Bundle;
+
 interface IShizukuScreenService {
     void destroy() = 16777114;
     boolean ping() = 1;
@@ -12,4 +14,5 @@ interface IShizukuScreenService {
     String swipeReport(float x, float y, float endX, float endY, int durationMs, int dwellMs) = 10;
     boolean setScaledBoost(boolean enabled, IBinder owner, String scale) = 9;
     byte[] captureJpegFitted(int maxSide, int targetShortSide, int quality, int budgetBytes, boolean reduceResolution) = 11;
+    Bundle measuredCapture(int maxSide, int targetShortSide, int quality, int budgetBytes, boolean reduceResolution, boolean gpu) = 12;
 }

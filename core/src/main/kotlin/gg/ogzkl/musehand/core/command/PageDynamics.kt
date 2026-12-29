@@ -19,7 +19,7 @@ enum class PageDynamics {
 }
 
 internal object NavigationRegion {
-    private val labels = setOf("搜索", "搜索框", "首页", "外卖", "设置", "显示", "search", "home", "settings", "display")
+    private val labels = setOf("热榜", "推荐", "热门", "关注", "trending", "following", "搜索", "搜索框", "首页", "外卖", "设置", "显示", "search", "home", "settings", "display", "书架", "分类", "发现", "排行榜", "电影", "音乐", "电视", "书影音", "地区", "排序", "高分优先", "筛选", "全部", "library", "categories", "discover")
     private val excluded = setOf("ref", "index", "resource_id", "handle", "x", "y", "image_x", "image_y",
         "frame_id", "desired_checked", "dismiss_popup", "long_press_ms", "double")
     fun selector(p: Params, focus: Boolean, filtered: Boolean): String? =
@@ -50,7 +50,16 @@ internal object NavigationRegion {
             s.visualFallbackSuggested || s.isLoading() || ScreenSafety.privateWindow(s.visiblePackages, s.packageName) ||
             ScreenSafety.risky(s.items) ||
             s.items.any { it.isActiveInput() || it.dialogPart != null || ScreenSafety.yellowAction(it) != null }) return null
-        val n = ScreenText.exactMatches(s.items, listOf(label)).singleOrNull() ?: return null
+        val raw = ScreenText.exactMatches(s.items, listOf(label)).singleOrNull() ?: return null
+        val n = TabStrip.cells(s).singleOrNull { it.text == label && it.windowId == raw.windowId &&
+            raw.left >= it.left && raw.right <= it.right && raw.top >= it.top && raw.bottom <= it.bottom } ?: raw
+        if (n.app == s.packageName && n.windowId == window && n.enabled && !n.guardedClick &&
+            n.text == label && n.column != null && n.row != null && n.within != null &&
+            TabStrip.isTab(n) && n.clickable && !n.scrollable && !n.editable && n.width > 0 && n.height > 0) {
+            val band = s.items.filter { it.bottom > n.top - 2 && it.top < n.bottom + 2 }
+            if (band.count { TabStrip.isTab(it) && it.within == n.within && it.column != null } < 2) return null
+            return band.map { it.copy(ref = null) }
+        }
         if (n.app != s.packageName || n.windowId != window || !n.enabled || !n.clickable || n.editable ||
             n.scrollable || n.row != null || n.listKey != null || n.guardedClick || n.resourceId.isNullOrBlank() ||
             n.width <= 0 || n.height <= 0) return null

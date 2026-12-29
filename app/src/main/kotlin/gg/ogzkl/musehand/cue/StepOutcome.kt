@@ -3,7 +3,7 @@ package gg.ogzkl.musehand.cue
 import gg.ogzkl.musehand.R
 
 internal enum class TaskEnd(val message: Int) {
-    UNVERIFIED(R.string.end_unverified),
+    WAITING_INPUT(R.string.wait_muse_input), UNVERIFIED(R.string.end_unverified),
     PARTIAL(R.string.end_partial), RECOVERED(R.string.end_recovered),
     DONE(R.string.end_done), FAILED(R.string.end_failed), STOP(R.string.end_stop),
     PAUSE(R.string.end_pause), LOST(R.string.end_lost), EXIT(R.string.end_exit),

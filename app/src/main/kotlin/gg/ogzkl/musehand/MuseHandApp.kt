@@ -50,6 +50,8 @@ class MuseHandApp : Application() {
 val Context.museHand: MuseHandApp get() = applicationContext as MuseHandApp
 
 /** What the screens and notifications show. */
+enum class DevicePhase { IDLE, READING, EXECUTING }
+
 class AppStatus {
     sealed class Link {
         data object Off : Link()
@@ -68,6 +70,7 @@ class AppStatus {
     val textInFlight = MutableStateFlow(false)
     /** Muse is acting on the phone: from its first command of a job until the finished notice. */
     val working = MutableStateFlow(false)
+    val devicePhase = MutableStateFlow(DevicePhase.IDLE)
     /** A finished notice shown inside the app while it is in front, instead of a notification. */
     val banner = MutableStateFlow<Finish?>(null)
     val appInFront = MutableStateFlow(false)

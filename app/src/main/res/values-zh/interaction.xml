@@ -1,0 +1,15 @@
+<resources>
+    <string name="wait_muse_input">等待你回复</string>
+    <string name="wait_muse_choice">请选择或输入答案</string>
+    <string name="wait_muse_detail">等待你补充信息</string>
+    <string name="wait_muse_confirm">等待你确认</string>
+    <string name="widget_manual">请用文字或语音回复 Muse</string>
+    <string name="dialogue_new_task">新任务</string>
+    <string name="card_target">已识别 %1$d 条不同卡片，目标 %2$d 条</string>
+    <string name="card_count">已识别 %1$d 条不同卡片</string>
+    <string name="option_draft">选项仅填入草稿，请核对后发送</string>
+    <string name="option_selected">已选择　%1$s</string>
+    <string name="continue_previous">此回复将续接上次任务</string>
+    <string name="no_collection">尚未核实已收集到要求数量的不同条目。</string>
+    <string name="no_note_read">尚未核实所需的笔记内容。</string>
+</resources>

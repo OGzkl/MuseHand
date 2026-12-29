@@ -14,6 +14,8 @@ internal object PlanValidator {
     const val MAX_LABEL_LENGTH = 40
     const val MAX_ID_LENGTH = 80
     const val MAX_TYPED_LENGTH = 200
+    const val MAX_FILL = 2000
+    const val MAX_TOTAL = 4000
     val WAIT_SECONDS = 0.2..5.0
 
     fun hasControlChars(text: String): Boolean = text.any { it.code < 0x20 || it.code == 0x7F }
@@ -30,7 +32,14 @@ internal object PlanValidator {
     fun validate(plan: PilotPlan) {
         if (plan.steps.isEmpty()) throw IllegalArgumentException("empty plan")
         if (plan.steps.size > PilotPlan.MAX_STEPS) throw IllegalArgumentException("too many steps (max ${PilotPlan.MAX_STEPS})")
+        var total=0L
         plan.steps.forEachIndexed { idx, step ->
+            total+=when(step) {
+                is Step.Fill -> PlanChars.length(step.text).toLong()
+                is Step.Type -> PlanChars.length(step.text).toLong()
+                else -> 0L
+            }
+            require(total<=MAX_TOTAL) { "step ${idx+1}: plan input budget exceeded" }
             val pos = idx + 1
             when (step) {
                 Step.Home, Step.Back, Step.Enter, is Step.OpenPage, is Step.Scroll -> Unit
@@ -58,7 +67,12 @@ internal object PlanValidator {
                 is Step.Type -> if (!validTypedText(step.text)) throw IllegalArgumentException("step $pos: text not typeable")
                 is Step.Fill -> {
                     validateLabels(step.labels, allowId = true, pos)
-                    if (!validTypedText(step.text)) throw IllegalArgumentException("step $pos: text not typeable")
+                    if((PlanChars.length(step.text)>MAX_TYPED_LENGTH || '\n' in step.text) &&
+                        step.labels.any { it.lowercase() in setOf("搜索框","搜索栏","搜索入口","search box","search bar","検索欄") })
+                        throw IllegalArgumentException("step $pos: invalid search length")
+                    if(step.text.isEmpty() || PlanChars.length(step.text)>MAX_FILL ||
+                        step.text.any { (it.code<32 && it!='\n') || it.code==127 })
+                        throw IllegalArgumentException("step $pos: invalid fill text")
                 }
             }
         }

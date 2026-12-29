@@ -218,7 +218,15 @@ class VoiceEndDetector(private val rate: Int, private val quietSeconds: Double =
             // Only learn from quieter blocks, without a calibration delay before the first word.
             noise = noise?.let { it * 0.9 + level * 0.1 } ?: level
         }
-        return totalSamples >= rate * MAX_SECONDS || quietSamples >= rate * (if (resumed) resumedSeconds else quietSeconds)
+        // Preserve the chosen pause for short phrases. Allow more time for long, resumed speech.
+        val longPhrase = totalSamples-quietSamples>=rate*10 && quietSeconds==FAST_QUIET_SECONDS
+        val tail = when {
+            resumed -> resumedSeconds
+            longPhrase -> BALANCED_QUIET_SECONDS
+            quietSeconds==FAST_QUIET_SECONDS && totalSamples-quietSamples in rate/3..rate*2 -> 1.0
+            else -> quietSeconds
+        }
+        return totalSamples >= rate * MAX_SECONDS || quietSamples >= rate * tail
     }
 
     companion object {

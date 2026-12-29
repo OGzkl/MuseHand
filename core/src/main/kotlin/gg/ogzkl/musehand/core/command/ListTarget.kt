@@ -10,7 +10,10 @@ internal object ListTarget {
         val scores=items.groupBy { it.listKey }.map { (path,nodes) ->
             val height=(nodes.maxOf { it.bottom }-nodes.minOf { it.top }).coerceIn(0.0,s.height)
             val width=(nodes.maxOf { it.right }-nodes.minOf { it.left }).coerceIn(0.0,s.width)
-            path to height*width*nodes.size.coerceAtMost(6)
+            val rows=nodes.map { it.row ?: -(it.centerY/24).toInt() }.distinct().size
+            val vertical = if (rows>1 && height>=s.height*.25) 1.0 else .35
+            val content = if (nodes.count { it.text.length>=6 }>=2) 1.0 else .85
+            path to height*width*nodes.size.coerceAtMost(6)*vertical*content
         }.sortedByDescending { it.second }
         val first=scores.firstOrNull() ?: return null
         return first.first?.takeIf { first.second>s.width*s.height &&

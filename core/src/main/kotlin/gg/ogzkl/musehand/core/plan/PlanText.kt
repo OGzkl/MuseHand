@@ -77,7 +77,9 @@ object PlanText {
         if (!ended) throw ParseError(0, Reason.MISSING_END)
         if (steps.isEmpty()) throw ParseError(0, Reason.EMPTY)
         if (steps.size > PilotPlan.MAX_STEPS) throw ParseError(0, Reason.TOO_MANY_STEPS)
-        return PilotPlan(steps)
+        return PilotPlan(steps).also {
+            try { PlanValidator.validate(it) } catch (_:IllegalArgumentException) { throw ParseError(0,Reason.NOT_TYPEABLE) }
+        }
     }
 
     fun render(plan: PilotPlan): String = canonicalLines(plan).joinToString("\n")
@@ -203,7 +205,7 @@ object PlanText {
         if (!labels.all { validSelector(it, allowId = true) }) throw line.error(Reason.LABEL_LENGTH)
         var text = rawText
         if (text.length >= 2 && text.first() == '"' && text.last() == '"') text = text.substring(1, text.length - 1)
-        if (text.isEmpty() || PlanChars.length(text) > MAX_TYPED_LENGTH || text.any { it.code < 0x20 || it.code == 0x7F }) {
+        if (text.isEmpty() || PlanChars.length(text) > PlanValidator.MAX_FILL || text.any { it.code < 0x20 || it.code == 0x7F }) {
             throw line.error(Reason.NOT_TYPEABLE)
         }
         return Step.Fill(labels, text)

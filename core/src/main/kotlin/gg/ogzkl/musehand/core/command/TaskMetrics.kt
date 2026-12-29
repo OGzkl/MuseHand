@@ -62,6 +62,9 @@ class TaskMetrics {
         reset()
     }
 
+    // A clarification is an open task, so it has no success verdict yet.
+    @Synchronized fun pauseForReply() = reset()
+
     private fun reset() {
         submitted = null
         pendingTurn = null

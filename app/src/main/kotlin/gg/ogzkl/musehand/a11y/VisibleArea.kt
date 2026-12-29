@@ -26,6 +26,7 @@ internal object VisibleArea {
     fun clip(box: Rect, area: Region): Boolean {
         if (box.isEmpty || area.quickReject(box)) return false
         if (area.quickContains(box)) return true
+        if (area.isRect) return box.intersect(area.bounds)
         val remaining = Region(area)
         if (!remaining.op(box, Region.Op.INTERSECT)) return false
         val iterator = RegionIterator(remaining)

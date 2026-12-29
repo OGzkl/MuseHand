@@ -8,45 +8,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** What the owner allows right now. */
-data class OwnerPolicy(val paused: Boolean = false, val blockedPackages: Set<String> = emptySet(), val deferUpdates:Boolean = false, val guideOnly: Boolean = false) {
-    fun blocksAny(packages: Collection<String?>): Boolean = packages.any { it != null && it in blockedPackages }
-
-    /** [snap] without anything of a blocked app: nothing at all when the active window is one. */
-    fun readable(snap: ScreenSnapshot): ScreenSnapshot = when {
-        snap.packageName in blockedPackages -> snap.copy(items = emptyList())
-        snap.items.any { it.app in blockedPackages } -> snap.copy(items = snap.items.filter { it.app !in blockedPackages })
-        else -> snap
-    }
-}
-
-/** Optional post-action assertion evaluated on-device to eliminate an extra round-trip verification turn. */
-internal data class Expectation(
-    val text: String? = null,
-    val gone: String? = null,
-    val pkg: String? = null,
-    val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    val control: ControlGoal? = null,
-) {
-    fun isEmpty(): Boolean = control == null && text == null && gone == null && pkg == null
-    companion object {
-        const val DEFAULT_TIMEOUT_MS = 3_000L
-        private const val MIN_TIMEOUT_MS = 500L
-        private const val MAX_TIMEOUT_MS = 10_000L
-
-        fun from(p: Params): Expectation? {
-            val text = p.string("expect_text")?.trim()?.ifEmpty { null }
-            val gone = p.string("expect_gone")?.trim()?.ifEmpty { null }
-            val pkg = p.string("expect_package")?.trim()?.ifEmpty { null }
-            if (text == null && gone == null && pkg == null) return null
-            val timeoutMs = p.number("expect_timeout_s")?.takeIf { it.isFinite() }
-                ?.let { (it * 1000.0).toLong().coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS) }
-                ?: DEFAULT_TIMEOUT_MS
-            return Expectation(text, gone, pkg, timeoutMs)
-        }
-    }
-}
-
 /**
  * The end of every action, as the iPhone's `actionResult`: wait for the screen to settle (or an inline [Expectation]
  * to match), then return its texts, `settled`, a reusable `observation_id` and, when known, `screen_changed`.
@@ -69,7 +30,25 @@ internal class ActionResults(
             }, protectedContent = true)
         else snap
     }
+    internal fun missingLabel(s: ScreenSnapshot, original: ReadStamp?, start: Long, label: String?, candidates: List<ScreenItem>, simple: Boolean): JsonObject {
+        val failure = NavigationRegion.missing(label, candidates)
+        if (!simple || label == null || frames == null || "payload" in failure || original == null ||
+            s.isLoading() || s.protectedContent || s.incomplete || ScreenSafety.risky(s.items) ||
+            s.items.size !in 1..60 || s.keyboardVisible || s.visualFallbackSuggested || owner().guideOnly ||
+            s.items.any { it.isActiveInput() || it.app != s.packageName || it.windowId != original.window ||
+                ScreenSafety.yellowAction(it) != null } || ScreenSafety.privateWindow(s.visiblePackages,s.packageName) ||
+            clock.nowMs()-start !in 0L..450L || original != ReadStamp.of(phone)) return failure
+        val texts = ScreenItems.toJson(s.items,height=s.height,compact=true,pkg=s.packageName)
+        if (texts.toString().length > 5000 || clock.nowMs()-start !in 0L..450L || original != ReadStamp.of(phone)) return failure
+        val id = frames.observe(s) ?: return failure
+        phone.diagnostics?.mark("recovery_screen", true)
+        return fail("label not found on screen",mapOf("observation_id" to JsonPrimitive(id), "texts" to texts,
+            "width" to JsonPrimitive(s.width.toInt()), "height" to JsonPrimitive(s.height.toInt()),
+            "next" to JsonPrimitive("replan_from_returned_screen"), "repeat_input" to JsonPrimitive(false)))
+    }
+
     val feedback = ActionFeedback()
+    val hints = PlanHintWindow(clock)
     var messageStart = 0L
     private val dslHistory = DslHistory(clock)
     val navigation = LocalNavigation(phone)
@@ -128,6 +107,8 @@ internal class ActionResults(
         skipSettle: Boolean = false,
         target: ScreenItem? = null,
         proof: ObservedSnapshot? = null, checks: List<String> = emptyList(),
+        deferPackage: String? = null,
+        onNavigation: ((ScreenSnapshot?) -> String?)? = null,
     ): JsonObject {
         val payload = LinkedHashMap(fields)
         val settleStart = clock.nowMs()
@@ -170,7 +151,8 @@ internal class ActionResults(
                 clock.sleep(fixedMs)
                 clock.nowMs() - phone.lastEventMs() >= Settle.QUIET_MS
             } else {
-                Settle.waitForQuiet(phone, clock, startMs, verified, before?.state?.structural) { stable = it }
+                Settle.waitForQuiet(phone, clock, startMs, verified, before?.state?.structural,
+                    scroll = scrollDirection != null, launching = fields.containsKey("opened")) { stable = it }
             }
             val readT0 = clock.nowMs()
             snap = stable?.let(::filtered) ?: readable().also {
@@ -179,15 +161,33 @@ internal class ActionResults(
             if (stable != null) payload["stable_read_reused"] = JsonPrimitive(true)
         }
         // A quiet skeleton is not ready. Await a single change, within the original cap.
-        if (expect == null && fixedMs == null && error == null && snap?.isLoading() == true) {
+        val splash = deferPackage != null && snap?.let { it.packageName == deferPackage && !it.protectedContent &&
+            !it.incomplete && it.items.none { n -> n.text.isNotBlank() || n.editable } } == true
+        if (expect == null && fixedMs == null && error == null && (snap?.isLoading() == true || splash)) {
             val left = Settle.CAP_MS - (clock.nowMs() - startMs)
             val seen = phone.lastEventMs()
             if (left > 0) phone.awaitChange(clock, seen, minOf(left, phone.speed.firstMs))
             if (phone.lastEventMs() != seen) {
-                settled = Settle.waitForQuiet(phone, clock, startMs, verified = true)
-                snap = readable()
+                if (splash) phone.diagnostics?.mark("launch_refresh",true)
+                var finalProbe: ObservedSnapshot? = null
+                settled = Settle.waitForQuiet(phone, clock, startMs, verified = true, onObserved = { finalProbe = it })
+                payload.remove("stable_read_reused")
+                snap = finalProbe?.takeIf { it.isReusable(phone,clock.nowMs()) }?.snap?.let(::filtered)?.also {
+                    payload["stable_read_reused"] = JsonPrimitive(true)
+                } ?: readable()
             }
             if (snap?.isLoading() == true) settled = false
+        }
+        if (deferPackage != null && expect == null && settled && snap != null && error == null) {
+            val deferred = PopupPolicy.afterLaunch(phone, clock, deferPackage, snap) {
+                owner().let { it.deferUpdates && !it.paused && !it.guideOnly && !it.blocksAny(phone.visiblePackages() + deferPackage) }
+            }
+            if (deferred != null) {
+                if (phone.activePackage() != deferPackage) return fail("foreground changed after launch")
+                snap = deferred.snapshot?.let(::filtered)
+                settled = deferred.verified
+                payload.remove("stable_read_reused")
+            }
         }
         if (expect?.text != null && snap != null && !expect.accepts(snap))
             payload["expect_matched"] = JsonPrimitive(false)
@@ -195,6 +195,7 @@ internal class ActionResults(
             payload["expect_matched"]=JsonPrimitive(false)
         onSettle((clock.nowMs() - settleStart).coerceAtLeast(0))
 
+        val selection = onNavigation?.invoke(snap.takeIf { settled })
         val dsl = response.string("format") == "dsl" && snap != null && frames != null && !snap.protectedContent
         val texts = if (!dsl) {
             clearDsl()
@@ -233,7 +234,7 @@ internal class ActionResults(
         }
         feedback.record(before?.state, state, payload, error != null, loading, boundary, phone::homePackages, expect?.pkg)
         val tapVia = (fields["via"] as? JsonPrimitive)?.content
-        val learnable = target != null && !target.guardedClick && ScreenSafety.yellowAction(target) == null
+        val learnable = selection != "different" && target != null && !target.guardedClick && ScreenSafety.yellowAction(target) == null
         if (error == null && tapVia != null && settled && !loading && before?.state != null && !feedback.wasSubmit() && learnable) {
             val eff = (payload["effect"] as? JsonPrimitive)?.content
             val report = when (eff) {
@@ -249,7 +250,7 @@ internal class ActionResults(
                 }
             }
         }
-        if (payload["expect_matched"] == JsonPrimitive(false) || "loop_warning" in payload) {
+        if (selection == "different" || payload["expect_matched"] == JsonPrimitive(false) || "loop_warning" in payload) {
             payload["next"] = JsonPrimitive(when {
                 payload["next"] == JsonPrimitive("verify_only_do_not_resubmit") || payload["committed"] == JsonPrimitive(true) -> "verify_only_do_not_resubmit"
                 loading -> "wait_for_content"
@@ -288,7 +289,7 @@ internal class ActionResults(
             history?.clear()
         }
         if (error == null && settled && snap != null && state != null && frames?.valid(state, true) == true &&
-            "outcome" !in payload && "receipt" !in payload && "next" !in payload) PlanHint.attach(snap, payload, owner())
+            "receipt" !in payload && "next" !in payload) hints.afterAction(snap,payload,owner(),phone,"opened" in fields)
         if (error == null && !loading && snap != null && !owner().deferUpdates &&
             ("opened" in fields || checks.isNotEmpty()) && CommerceEvidence.state(snap,phone.windowId()) == "readable")
             phone.diagnostics?.mark("passive_check",true)

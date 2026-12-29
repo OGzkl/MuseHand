@@ -13,12 +13,14 @@ internal class PageQueries(private val phone: PhoneActions, private val clock: C
         owner().blocksAny(s.visiblePackages) || blocked()
 
     suspend fun waitFor(p: Params, sample: (suspend (ScreenSnapshot) -> IntArray?)? = null): JsonObject {
+        val visual = p.flag("visual_stable") == true
+        if (p.has("visual_stable") && p.flag("visual_stable")==null) return LinkResult.error("invalid visual_stable")
         val keys = listOf("package", "text_gone", "resource_id", "label")
-        if (!TargetFilter.valid(p) || (!TargetFilter.used(p) && keys.none(p::has)) ||
+        if (!TargetFilter.valid(p) || (!visual && !TargetFilter.used(p) && keys.none(p::has)) ||
             keys.any { p.has(it) && p.string(it).isNullOrBlank() }) return LinkResult.error("invalid wait conditions")
         val ms = if (!p.has("timeout_ms")) 5000 else p.int("timeout_ms")?.takeIf {
-            it in 100..10000 && it.toDouble() == p.number("timeout_ms")
-        } ?: return LinkResult.error("invalid timeout")
+            it in QueryLimits.waitMs && it.toDouble() == p.number("timeout_ms")
+        } ?: return LinkResult.error("invalid timeout: ${QueryLimits.waitMs} ms")
         val until = clock.nowMs() + ms
         val start = phone.activePackage()
         val pkg = p.string("package") ?: start ?: return LinkResult.error("no foreground package")
@@ -45,11 +47,11 @@ internal class PageQueries(private val phone: PhoneActions, private val clock: C
             if (ready) window = current
             val items = screen?.items.orEmpty().filter { (it.app == null || it.app == pkg) &&
                 (it.windowId == null || it.windowId == current) }
-            val hit = ready && items.isNotEmpty() &&
+            val visualOnly = visual && foldedGone == null && label == null && id == null && !TargetFilter.used(p)
+            val hit = ready && (visualOnly || (items.isNotEmpty() &&
                 (foldedGone == null || items.none { ScreenText.fold(it.text) == foldedGone }) &&
                 items.any { (foldedLabel == null || ScreenText.fold(it.text) == foldedLabel) &&
-                    (id == null || it.resourceId == id) && TargetFilter.matches(it, p, screen!!.height) }
-            val visual = p.flag("visual_stable") == true
+                    (id == null || it.resourceId == id) && TargetFilter.matches(it, p, screen!!.height) }))
             var stable = !visual
             if (visual && hit && screen?.isLoading() == false) {
                 val next = sample?.invoke(checkNotNull(screen)) ?: return LinkResult.error("visual check unavailable")

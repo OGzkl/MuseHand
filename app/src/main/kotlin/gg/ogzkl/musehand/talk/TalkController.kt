@@ -20,6 +20,8 @@ import gg.ogzkl.musehand.museHand
 import gg.ogzkl.musehand.a11y.PilotAccessibilityService
 import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -64,6 +66,27 @@ class TalkController(
         app.evaluation.milestone(token, phase)
     }
 
+    private fun receive(id: Int, token: Long, raw: String) {
+        if (turns.get() != id) return
+        val app = context.museHand
+        if (!app.pairing.paired.value || !app.prefs.agreed.value) return
+        val prompt = gg.ogzkl.musehand.core.muse.Interaction.parse(raw)
+        val text = prompt.text.ifBlank { context.getString(R.string.widget_manual) }
+        app.journal.reply(prompt)
+        app.evaluation.utterance(token,text,true)
+        if (prompt.kind != null) app.evaluation.interaction(token,prompt)
+        app.chat.add(text)
+        onReply(text)
+        narration.reply(id,text)
+        phase(id,TalkPhase.ANSWERING)
+    }
+
+    private fun finishDialogue(id: Int, token: Long, result: String) {
+        val app = context.museHand
+        val waiting = turns.get() == id && result == "DONE" && app.journal.closeDialogue()
+        app.evaluation.complete(token,if (waiting) "WAITING_INPUT" else result)
+    }
+
     @Synchronized fun sendText(): Boolean {
         val app = context.museHand
         val draft = status.draft.value
@@ -78,23 +101,19 @@ class TalkController(
         status.draft.compareAndSet(draft, "")
         phase(id, TalkPhase.SENDING)
         scope.launch { runCatching { if (turns.get() == id && !app.prefs.policy.value.paused) prepareSending() } }
-        app.journal.newTurn()
+        val continuing = app.journal.startDialogue()
         app.journal.goals(message)
         app.chat.add(message, mine = true)
         launchTurn(id) {
             var accepted = false
-            val evaluation = app.evaluation.submit(message)
+            val evaluation = app.evaluation.submit(message,continuing)
             var outcome = "FAILED"
             try {
                 val chat = app.prefs.voiceChat() ?: return@launchTurn tell(R.string.text_failed)
                 status.trace.tasks.submit(android.os.SystemClock.uptimeMillis(), id)
-                val result = withTimeoutOrNull(TURN_LIMIT_MS) { VoiceTurn(live, {}, reply@{ answer ->
+                val result = awaitTurn { VoiceTurn(live, {}, reply@{ answer ->
                     if (turns.get() != id) return@reply
-                    app.evaluation.utterance(evaluation,answer,true)
-                    if (app.pairing.paired.value && app.prefs.agreed.value) app.chat.add(answer)
-                    onReply(answer)
-                    narration.reply(id, answer)
-                    phase(id, TalkPhase.ANSWERING)
+                    receive(id,evaluation,answer)
                 }, milestone = { milestone(id, evaluation, it) }, onAccepted = accepted@{
                     if (turns.get() != id) return@accepted
                     accepted = true
@@ -110,7 +129,7 @@ class TalkController(
             } catch (_: Exception) {
                 tell(R.string.text_failed)
             } finally {
-                app.evaluation.complete(evaluation,outcome)
+                finishDialogue(id,evaluation,outcome)
                 if (!accepted && outcome != "INTERRUPTED" && app.pairing.paired.value && app.prefs.agreed.value) {
                     status.draft.compareAndSet("", draft)
                     if (outcome != "TIMEOUT") app.chat.add(context.getString(R.string.text_failed), notice = true)
@@ -173,6 +192,19 @@ class TalkController(
         narration.start(null)
     }
 
+    // Keep the same receiver alive during active device work. Never submit the turn twice.
+    private suspend fun <T> awaitTurn(block:suspend ()->T):T? = coroutineScope {
+        val pending=async { block() }
+        try {
+            val result=withTimeoutOrNull(TURN_LIMIT_MS) { pending.await() }
+            if(result!=null || !status.working.value) result
+            else {
+                context.museHand.evaluation.lifecycle("active_turn_grace")
+                withTimeoutOrNull(60_000L) { pending.await() }
+            }
+        } finally { pending.cancel() }
+    }
+
     private fun timeout() {
         if (!status.working.value) invalidate()
         val app = context.museHand
@@ -228,8 +260,11 @@ class TalkController(
                 }
             }
         }
+        var preheat:kotlinx.coroutines.Job?=null
         val note = try {
-            recorder.record()
+            recorder.record {
+                if (app.evaluation.capabilityEnabled("tail_preheat")) preheat=scope.launch { runCatching { if (valid()) prepareSending() } }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             warm.cancel()
             preopened.getAndSet(null)?.let { p -> scope.launch { p.close("recording cancelled") } }
@@ -248,8 +283,7 @@ class TalkController(
             return tell(R.string.talk_nothing_heard)
         }
         phase(id, TalkPhase.SENDING)
-        scope.launch { runCatching { if (valid()) prepareSending() } }
-        app.journal.newTurn()
+        if (preheat?.isActive!=true && preheat?.isCompleted!=true) scope.launch { runCatching { if (valid()) prepareSending() } }
         val transcriptId = java.util.UUID.randomUUID().toString()
         if (!valid()) {
             preopened.getAndSet(null)?.close("invalid before send")
@@ -277,10 +311,10 @@ class TalkController(
         val handoff = opened?.takeIf { it.session === live && it.chat == chat }
         if (handoff == null) opened?.close("session changed")
         status.trace.tasks.submit(android.os.SystemClock.uptimeMillis(), id)
-        val evaluation = app.evaluation.submit(null)
+        val evaluation = app.evaluation.submit(null,app.journal.startDialogue())
         app.evaluation.voiceTiming(evaluation,listenStart,listenEnd)
         var result = "INTERRUPTED"
-        val outcome = try { withTimeoutOrNull(TURN_LIMIT_MS) { VoiceTurn(
+        val outcome = try { awaitTurn { VoiceTurn(
             session = live,
             milestone = { milestone(id, evaluation, it) },
             onHeard = heard@{ heard ->
@@ -291,17 +325,13 @@ class TalkController(
             },
             onReply = reply@{ text ->
                 if (!valid()) return@reply
-                if (valid()) app.evaluation.utterance(evaluation,text,true)
-                if (valid()) app.chat.add(text)
-                onReply(text)
-                if (turns.get() == id) phase(id, TalkPhase.ANSWERING)
-                narration.reply(id, text)
+                receive(id,evaluation,text)
             },
         ).run(chat, node, note.pcm, handoff) }.also {
             result = if (it == null) "TIMEOUT" else if (it is VoiceTurn.Outcome.Replied) "DONE" else if (it is VoiceTurn.Outcome.NoReply) "NO_REPLY" else "FAILED"
         } } finally {
             handoff?.close("turn finished")
-            app.evaluation.complete(evaluation,result)
+            finishDialogue(id,evaluation,result)
         }
         if (!valid()) return
         if (outcome == null || outcome is VoiceTurn.Outcome.NoReply) return timeout()

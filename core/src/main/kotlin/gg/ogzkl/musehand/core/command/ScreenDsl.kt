@@ -43,13 +43,13 @@ internal object ScreenDsl {
             }
             val flags = buildList {
                 if (raw.checked) add("on")
-                if (raw.selected) add("sel")
+                if (v.selected) add("sel")
                 if (raw.focused) add("focus")
                 if (raw.hint) add("hint")
                 if (!raw.enabled) add("disabled")
                 if (raw.clickable && role != "btn" && role != "inp") add("clk")
                 raw.row?.let { add("r$it") }
-                raw.column?.let { add("c$it") }
+                (raw.column ?: raw.listColumn)?.let { add("c$it") }
                 raw.within?.takeUnless { it == "android:id/content" }?.let {
                     add("in=" + (containers[it]?.let { n -> "#$n" } ?: quote(it.substringAfter(":id/"))))
                 }

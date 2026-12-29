@@ -33,6 +33,7 @@ class GestureDriver(
             return true
         }
         fun result(ok: Boolean, via: String): String? {
+            diagnostics?.dispatched(android.os.SystemClock.uptimeMillis())
             diagnostics?.mark("tap_accepted", ok)
             diagnostics?.mark("tap_reason", if (ok) "accepted" else "rejected_or_cancelled")
             return via.takeIf { ok }

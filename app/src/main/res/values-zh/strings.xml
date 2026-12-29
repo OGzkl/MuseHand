@@ -24,7 +24,12 @@
     <string name="talk_preparing">正在准备</string>
     <string name="talk_listening">正在聆听…再按一次发送</string>
     <string name="talk_sending">正在发送给 Muse</string>
-    <string name="talk_thinking">Muse 正在思考</string>
+    <string name="talk_thinking">等待 Muse 响应</string>
+    <string name="home_reading_screen">正在读取页面</string>
+    <string name="home_device_command">正在处理手机指令</string>
+    <string name="home_wait_next">等待下一条指令或回复</string>
+    <string name="home_finishing">正在收尾</string>
+    <string name="home_wait_long">仍在等待 Muse 响应</string>
     <string name="talk_answering">Muse 正在回答</string>
     <string name="talk_not_connected">尚未连接 Muse</string>
     <string name="talk_no_mic">MuseHand 无法使用麦克风，请先在应用中授权。</string>

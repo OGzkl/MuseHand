@@ -1,0 +1,15 @@
+<resources>
+    <string name="wait_muse_input">返信待ち</string>
+    <string name="wait_muse_choice">選択または入力してください</string>
+    <string name="wait_muse_detail">追加情報を入力してください</string>
+    <string name="wait_muse_confirm">確認待ち</string>
+    <string name="widget_manual">テキストまたは音声で返信してください</string>
+    <string name="dialogue_new_task">新しいタスク</string>
+    <string name="card_target">異なるカード %1$d 件、目標 %2$d 件</string>
+    <string name="card_count">異なるカード %1$d 件</string>
+    <string name="option_draft">選択肢は下書きに入ります。確認して送信してください。</string>
+    <string name="option_selected">選択 %1$s</string>
+    <string name="continue_previous">前のタスクを続けます</string>
+    <string name="no_collection">指定された件数の異なる項目を確認できませんでした。</string>
+    <string name="no_note_read">指定されたメモの内容を確認できませんでした。</string>
+</resources>

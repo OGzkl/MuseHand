@@ -20,6 +20,51 @@ import org.junit.Test
  * 2. [fairPerformanceComparison] uses identical timing boundaries and identical command steps across BASELINE and AUTO.
  */
 class AdaptiveDeviceTest {
+    @Test fun requestedSwipesAndPlan() = runBlocking {
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val ui=inst.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val ctx=inst.targetContext
+        ActivityScenario.launch(TestTargetActivity::class.java).use { scenario ->
+            setupList(scenario,java.util.concurrent.atomic.AtomicInteger())
+            val base=fixturePhone(ctx,ui,ctx.packageName)
+            var calls=0
+            val phone=object:PhoneActions by base {
+                override suspend fun swipe(fromX:Double,fromY:Double,toX:Double,toY:Double,durationMs:Long,fling:Boolean):Boolean {
+                    check(base.activePackage()==ctx.packageName)
+                    val t=SystemClock.uptimeMillis()
+                    for(i in 0..10) {
+                        if(i>0) kotlinx.coroutines.delay(durationMs/10)
+                        scenario.onActivity { activity ->
+                            val view=activity.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ScrollView
+                            val action=when(i) {0->0;10->1;else->2}
+                            val scale=activity.resources.displayMetrics.density
+                            val event=android.view.MotionEvent.obtain(t,SystemClock.uptimeMillis(),action,
+                                ((fromX+(toX-fromX)*i/10)*scale).toFloat(),((fromY+(toY-fromY)*i/10)*scale).toFloat(),0)
+                            try { view.dispatchTouchEvent(event) } finally { event.recycle() }
+                        }
+                    }
+                    calls++
+                    return true
+                }
+            }
+            val dispatcher=PhoneDispatcher(phone,AndroidClock)
+            val result=dispatcher.handle("phone.run",buildJsonObject {
+                put("plan","ADVPILOT 1; SEE Entry 2; SEE Entry 3; END")
+            })
+            check(result["payload"]?.jsonObject?.get("plan_verified")==JsonPrimitive(true)) { "plan check failed: ${result["error"]}" }
+            repeat(4) {
+                val r=dispatcher.handle("phone.swipe",buildJsonObject {
+                    put("direction","down"); put("operation_id","manual-$it")
+                })
+                check(r["ok"]==JsonPrimitive(true)) { "swipe $it failed: ${r["error"]}" }
+            }
+            check(calls==4)
+            scenario.onActivity { a -> check((a.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as ScrollView).scrollY>0) }
+            inst.sendStatus(2,android.os.Bundle().apply { putString("audit","verified phone.run, 4/4 swipes delivered") })
+        }
+        Unit
+    }
+
     private fun fixturePhone(
         ctx: android.content.Context,
         ui: android.app.UiAutomation,

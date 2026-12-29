@@ -54,11 +54,13 @@ class WorkCue {
 
     /** Only the matching completed dialogue may consume its quiet window. */
     fun finishTurn(time: Double, active: Int, phase: TalkPhase, sending: Boolean, complete: Boolean,
-                   quietTurn: Boolean, readOnly: Boolean, verified: Boolean): Event? {
+                   quietTurn: Boolean, readOnly: Boolean, verified: Boolean, evidenceComplete:Boolean=false): Event? {
         val end = lastEnd ?: return null
         if (active != 0 || !working || sending) return null
         val after = time - end.first
         val reply = lastReply
+        if (verified && evidenceComplete && quietTurn && end.second && phase==TalkPhase.IDLE &&
+            after>=3.5 && (reply==null || time-reply>=REPLY_GRACE_S)) return finish(true)
         if (readOnly && end.second && reply != null && (complete || quietTurn)) {
             val grace = when {
                 complete -> 0.0
@@ -67,6 +69,17 @@ class WorkCue {
             }
             if (time - reply >= grace) return finish(end.second)
             return null
+        }
+        // Only shorten a successful, verified turn with a reply after the last tool.
+        if (end.second && verified && reply != null && phase == TalkPhase.IDLE) {
+            if (complete && after >= 0.5 && time - reply >= 0.5) return finish(true)
+            if (quietTurn && after >= QUIET_S && time - reply >= REPLY_GRACE_S) return finish(true)
+        }
+        if (end.second && verified && phase == TalkPhase.IDLE && reply == null) {
+            // A bound completion belongs to this turn. A quiet window alone is weaker:
+            // leave room for another command and preserve the fallback for unverified work.
+            if (complete && after >= 0.5) return finish(true)
+            if (quietTurn && after >= QUIET_S) return finish(true)
         }
         if (!complete && after < 10.0) return null
         return check(time,active,phase)

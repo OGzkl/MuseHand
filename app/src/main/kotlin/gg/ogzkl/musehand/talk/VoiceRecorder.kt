@@ -33,7 +33,7 @@ class VoiceRecorder(private val context: Context) {
 
     /** Null when the microphone could not be opened (no permission, or another app holds it). */
     @SuppressLint("MissingPermission")
-    suspend fun record(): Note? = withContext(Dispatchers.IO) {
+    suspend fun record(onTail: () -> Unit = {}): Note? = withContext(Dispatchers.IO) {
         if (!permitted()) return@withContext null
         finish = false
         val rate = MuseVoiceNote.RATE
@@ -56,6 +56,7 @@ class VoiceRecorder(private val context: Context) {
         var skip = rate * SKIP_MS / 1000
         var totalSamples = 0
         var speechDetectedAt = -1
+        var warmed=false
         try {
             recorder.startRecording()
             val buffer = ShortArray(block)
@@ -73,6 +74,11 @@ class VoiceRecorder(private val context: Context) {
                 totalSamples += chunk.size
                 val done = detector.feed(chunk)
                 if (speechDetectedAt < 0 && detector.heardSpeech) speechDetectedAt = totalSamples
+                if (!warmed && !done && detector.heardSpeech &&
+                    detector.trailingSilence >= rate*(pause.quietSeconds-0.45).coerceAtLeast(0.6)) {
+                    warmed=true
+                    onTail()
+                }
                 if (done) break
             }
         } finally {

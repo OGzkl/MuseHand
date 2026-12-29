@@ -41,6 +41,8 @@ class PlanExecutor(
     private var baseline: Int? = null
     private var unchecked = false
     private var settledSee: ObservedSnapshot? = null
+    private val form=PlanForm(phone,clock,typer)
+    private val search=PlanSearch(phone,clock,typer)
     private val ahead = gg.ogzkl.musehand.core.command.PlanLookahead(preparation)
     private val foldCache = ScreenText.FoldCache(preparation?.textCacheEnabled() ?: true)
     private val visited = mutableSetOf<Triple<Int, Int, Int>>()
@@ -54,7 +56,8 @@ class PlanExecutor(
     suspend fun run(plan: PilotPlan, deadlineMs: Long, startAt: Int = 0, resumeBaseline: Int? = null): RunReport {
         this.deadlineMs = deadlineMs
         checks = PlanChecks(phone, clock, preparation, memory, ::check, ::snapshot)
-        visited.clear()
+        visited.clear(); form.reset(); search.reset()
+        search.clear()
         baseline = resumeBaseline
         unchecked = false
         settledSee = null
@@ -67,6 +70,8 @@ class PlanExecutor(
                 val reason = try {
                     check()
                     onStep(index + 1, step)
+                    if (step!=Step.Enter) search.clear()
+                    if (step !is Step.Fill && step !is Step.See && step !is Step.Wait) form.reset()
                     ahead.advance(plan.steps, index)
                     checks.before(step)
                     readOnlyTail = plan.steps.drop(index+1).all { it is Step.See || it is Step.Wait ||
@@ -85,6 +90,7 @@ class PlanExecutor(
             return RunReport(RunReport.Outcome.VERIFIED, Reason.OK, null, done)
         } finally {
             settledSee = null
+            search.reset()
             foldCache.clear()
         }
     }
@@ -110,10 +116,7 @@ class PlanExecutor(
                 typer.type(field, step.text, TypeMethod.chain(null, phone.readiness().imeAccess)!!, clear = false).committed
             }
             is Step.Fill -> fill(step.labels, step.text)
-            Step.Enter -> act {
-                val field = typer.focused() ?: throw Stop(Reason.INPUT_FAILED)
-                phone.enter(field) != null
-            }
+            Step.Enter -> act { search.enter() }
         }
     }
 
@@ -145,10 +148,16 @@ class PlanExecutor(
 
     private suspend fun fill(labels: List<String>, text: String) {
         var found = emptyList<ScreenItem>()
-        val shown = waitFor(tuning.loadMs) { snap -> ahead.match(snap, labels, phone.activePackage()).also { found = it }.isNotEmpty() }
-            ?: throw Stop(Reason.LABEL_NOT_FOUND)
+        var local=false
+        val shown = waitFor(tuning.loadMs) { snap ->
+            found=form.candidates(snap,labels,ahead.match(snap,labels,phone.activePackage()))
+            local=search.eligible(labels,snap,found)
+            local || found.isNotEmpty()
+        } ?: throw Stop(Reason.LABEL_NOT_FOUND)
         baseline = TreeSignature.of(shown)
-        fillTarget(phone, clock, typer, text, shown, found, phone.windowId(), tuning.pollMs, ::remaining, ::check)
+        if(local) { form.reset();search.fill(shown,text,remaining(),::check) }
+        else if(form.write(shown,found,text,remaining(),::check)) { confirmed();return }
+        else fillTarget(phone, clock, typer, text, shown, found, phone.windowId(), tuning.pollMs, ::remaining, ::check)
         unchecked = true
     }
 
@@ -195,9 +204,10 @@ class PlanExecutor(
     }
 
     private suspend fun tap(labels: List<String>, next: Step?) {
+        val lookup=PlanLookup(phone,ahead,labels)
         val expected = next as? Step.See
         var found = emptyList<gg.ogzkl.musehand.core.command.ScreenItem>()
-        val shown = waitFor(tuning.loadMs) { snap -> ahead.match(snap, labels, phone.activePackage()).also { found = it }.isNotEmpty() }
+        val shown = waitFor(tuning.loadMs, stableMiss=true) { snap -> lookup.candidates(snap).also { found = it }.isNotEmpty() }
             ?: throw Stop(Reason.LABEL_NOT_FOUND)
         val window = phone.windowId()
         val shownEvent = matchedEvent
@@ -211,12 +221,14 @@ class PlanExecutor(
             // A transient empty tree during a redraw is safe to read again. Never replay input.
             waitFor(minOf(600L, tuning.loadMs)) {
                 if (it.packageName != shown.packageName) throw Stop(Reason.POLICY)
-                ahead.match(it, labels, phone.activePackage()).isNotEmpty()
+                lookup.candidates(it).isNotEmpty()
             } ?: throw Stop(Reason.LABEL_NOT_FOUND)
         }
         if (fresh.packageName != shown.packageName) throw Stop(Reason.POLICY)
         if (window != phone.windowId()) throw Stop(Reason.POLICY)
-        val target = when (val resolved = TargetResolver.resolveLabels(fresh, labels, phone.activePackage(), window)) {
+        val target = lookup.semantic?.also {
+            if (!TargetResolver.isTargetValid(it,fresh,phone.activePackage(),window,allowPassword=false) || matchedEvent!=phone.lastEventMs()) throw Stop(Reason.POLICY)
+        } ?: when (val resolved = TargetResolver.resolveLabels(fresh, labels, phone.activePackage(), window)) {
             is TargetResolver.Result.Hit -> resolved.item
             TargetResolver.Result.Missing -> throw Stop(Reason.LABEL_NOT_FOUND)
             is TargetResolver.Result.Ambiguous -> throw Stop(Reason.LABEL_AMBIGUOUS)
@@ -268,8 +280,9 @@ class PlanExecutor(
         }
         checks.verify(labels, if (waiting) null else baseline, minOf(tuning.seeMs,remaining()), interval,
             settledSee.also { settledSee = null }, readOnlyTail && !unchecked && !waiting) {
-            ahead.match(it, labels, phone.activePackage(), foldCache).isNotEmpty()
+            search.result(it,labels) ?: ahead.match(it, labels, phone.activePackage(), foldCache).isNotEmpty()
         }
+        search.reset()
         confirmed()
     }
 
@@ -305,20 +318,9 @@ class PlanExecutor(
 
     private fun confirmed() { baseline = null; unchecked = false }
     private var matchedEvent = 0L
-    private suspend fun waitFor(ms: Long, test: (ScreenSnapshot) -> Boolean): ScreenSnapshot? {
-        val until = clock.nowMs() + minOf(ms, remaining())
-        while (true) {
-            check()
-            val priorEvent = phone.lastEventMs()
-            snapshot()?.takeIf(test)?.let { matchedEvent = priorEvent; return it }
-            if (clock.nowMs() >= until) return null
-            val interval = when (phone.speed) {
-                ActionSpeed.STABLE -> tuning.pollMs
-                ActionSpeed.BALANCED -> minOf(tuning.pollMs, 100L)
-                ActionSpeed.FAST -> minOf(tuning.pollMs, 75L)
-            }
-            phone.awaitChange(clock, priorEvent, minOf(preparation?.interval(interval) ?: interval, (until - clock.nowMs()).coerceAtLeast(1)))
-        }
+    private suspend fun waitFor(ms: Long, stableMiss:Boolean=false, test: (ScreenSnapshot) -> Boolean): ScreenSnapshot? {
+        return pollPlan(phone,clock,tuning,preparation,::check,::snapshot,
+            { matchedEvent=it },minOf(ms,remaining()),stableMiss,test)
     }
     private fun remaining() = (deadlineMs - clock.nowMs()).coerceAtLeast(0)
     private fun check() {

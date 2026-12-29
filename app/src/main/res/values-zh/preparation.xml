@@ -4,7 +4,7 @@
     <string name="prep_standard">标准</string>
     <string name="prep_smart">智能</string>
     <string name="prep_high">高性能</string>
-    <string name="defer_updates">任务中自动延后已识别的更新和评分提示</string>
+    <string name="defer_updates">任务中自动延后已识别的更新、内测邀请和评分提示</string>
     <string name="remember_navigation">记住已验证的系统设置导航提示 7 天（关闭即清除）</string>
     <string name="guide_only">仅引导 · Muse 读屏并标记，由你操作</string>
     <string name="voice_correct_hint">轻点停止，长按打断并用语音纠正指令</string>

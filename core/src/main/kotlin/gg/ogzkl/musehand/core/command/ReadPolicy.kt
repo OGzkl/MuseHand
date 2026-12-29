@@ -51,7 +51,8 @@ internal class ReadPolicy(private val device: PhoneActions, private val clock: C
                 assist || (!treeOnly && device.speed == ActionSpeed.STABLE) -> "visual_policy"
                 params.any { (key, value) -> when (key) {
                     "upload","include_image","ocr","vision","auto_route","auto_roi" -> value != JsonPrimitive(false)
-                    "format","compact","detailed","prefer","row_limit" -> false
+                    "format","compact","detailed","prefer","row_limit","layout" -> false
+                    "since_observation_id" -> value !is JsonPrimitive || !value.isString || value.content.isBlank()
                     else -> true
                 } } -> "parameters"
                 else -> null
@@ -99,12 +100,15 @@ internal class ReadPolicy(private val device: PhoneActions, private val clock: C
                 lastFailure = failure
                 failureWindow = window
                 failedAt = clock.nowMs()
+                if (failure == "target_missing" && "observation_id" in body && "texts" in body &&
+                    body["next"] == JsonPrimitive("replan_from_returned_screen")) return result
                 val hint = labelStr?.let(NavigationRegion::hint)
                 val guidance = buildJsonObject {
                     put("command", "phone.screen")
                     put("read_only", true)
                     put("repeat_input", false)
                     put("reason", failure)
+                    if (failure=="stale") device.diagnostics?.snapshot()?.get("stale_reason")?.let { put("stale_reason",it) }
                     if (hint != null) put("prefer", hint)
                     if (failure == "target_ambiguous") put("require_unique_ref", true)
                 }

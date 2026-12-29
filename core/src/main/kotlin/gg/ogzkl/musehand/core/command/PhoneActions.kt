@@ -57,6 +57,7 @@ data class ScrollEvidence(val pkg: String, val window: Int, val time: Long, val 
 
 interface PhoneActions {
     val diagnostics: InputDiagnostics? get() = null
+    val taskAdvice: TaskAdvice? get() = null
     fun scrollEvidence(): ScrollEvidence? = null
     fun messageSequence(): Long = 0
     fun messagesAfter(pkg: String, sequence: Long): List<String> = emptyList()
@@ -74,6 +75,7 @@ interface PhoneActions {
     fun readiness(): Readiness
 
     /** Monotonic time of the latest window, content or scroll event: the settle wait watches it. */
+    fun lastStructuralMs(): Long = lastEventMs()
     fun lastEventMs(): Long
     /** Wake on a new event or the deadline. Timeouts preserve polling on quiet screens. */
     suspend fun awaitChange(clock: Clock, after: Long, timeoutMs: Long) = clock.sleep(timeoutMs)

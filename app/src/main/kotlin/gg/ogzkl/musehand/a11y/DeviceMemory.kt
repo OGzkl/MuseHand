@@ -13,6 +13,13 @@ internal class DeviceMemory(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ClickStrike>?): Boolean = size > 64
     }
 
+    // Unidentified siblings must not inherit a role-wide preference for ten minutes.
+    private fun strikeLifetime(id:String?,parent:String?) = when {
+        !id.isNullOrBlank() -> STRIKE_TTL_MS
+        !parent.isNullOrBlank() -> 30_000L
+        else -> 3_000L
+    }
+
     private fun strikeKey(pkg: String, role: String, resourceId: String?, within: String?): String =
         "$pkg/$role/${resourceId.orEmpty()}/${within.orEmpty()}"
 
@@ -23,7 +30,7 @@ internal class DeviceMemory(
         val key = strikeKey(pkg, role, resourceId, within)
         return synchronized(clickStrikes) {
             val entry = clickStrikes[key] ?: return@synchronized false
-            if (now - entry.atMs !in 0L..STRIKE_TTL_MS || entry.version != version) {
+            if (now - entry.atMs !in 0L..strikeLifetime(resourceId,within) || entry.version != version) {
                 clickStrikes.remove(key)
                 false
             } else {
@@ -40,7 +47,7 @@ internal class DeviceMemory(
         synchronized(clickStrikes) {
             if (effective) clickStrikes.remove(key)
             else if (via == "click_action") {
-                val prev = clickStrikes[key]?.takeIf { now - it.atMs in 0L..STRIKE_TTL_MS && it.version == version }?.count ?: 0
+                val prev = clickStrikes[key]?.takeIf { now - it.atMs in 0L..strikeLifetime(resourceId,within) && it.version == version }?.count ?: 0
                 clickStrikes[key] = ClickStrike((prev + 1).coerceAtMost(4), now, version)
             }
         }

@@ -268,7 +268,7 @@ class MuseLinkService : Service() {
                 if (app.pairing.paired.value) delay(LOAD_RETRY_MS) else app.pairing.paired.first { it }
                 continue
             }
-            val bridge = MuseInvocationBridge(record, app.evaluation, dispatcher)
+            val bridge = MuseInvocationBridge(record, app.evaluation, dispatcher, app.journal)
             val current = GadgetConnection(
                 record = record,
                 http = OkHttpMuseHttp(),
@@ -302,6 +302,7 @@ class MuseLinkService : Service() {
             connection?.record?.nodeId?.let { app.pairing.portrait.restoreMotion(it, portraitVm) }
         }
         if (state == LinkState.Connected) {
+            app.evaluation.registered()
             val current = connection
             val session = current?.session
             if (current != null && session != null && portraitVm.isNotBlank()) {
@@ -320,7 +321,7 @@ class MuseLinkService : Service() {
             LinkState.Connected -> "connected"
             is LinkState.Retrying -> "retrying"
             else -> "connecting"
-        })
+        }, (state as? LinkState.Retrying)?.reason, (state as? LinkState.Retrying)?.delayMs)
         app.status.link.value = when (state) {
             LinkState.Connected -> AppStatus.Link.Ready
             is LinkState.Retrying -> AppStatus.Link.Retrying(state.reason)

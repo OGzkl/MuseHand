@@ -13,6 +13,7 @@ internal class MuseInvocationBridge(
     private val record: MusePairingRecord,
     private val evaluation: Evaluation,
     private val dispatcher: PhoneDispatcher,
+    private val journal: gg.ogzkl.musehand.cue.TaskJournal? = null,
 ) {
     private val scope get() = record.nodeId + "/" + record.preferredVmId
 
@@ -33,5 +34,13 @@ internal class MuseInvocationBridge(
     suspend fun invoke(command: String, params: JsonObject): JsonObject =
         if (evaluation.testGuard?.invoke(command, params) == false)
             LinkResult.error("read-only benchmark: unsupported action")
-        else dispatcher.handlePaired(scope, command, evaluation.experimentParams(command, params))
+        else dispatcher.handlePaired(scope, command, evaluation.experimentParams(command, params)).also { response ->
+            if (command == "phone.read_list" && response["ok"] == JsonPrimitive(true)) {
+                val body = response["payload"] as? JsonObject ?: return@also
+                val cards = body["cards"] as? kotlinx.serialization.json.JsonArray ?: return@also
+                val keys = cards.mapNotNull { ((it as? JsonObject)?.get("item_key") as? JsonPrimitive)?.content }
+                val source = params["package"].toString() + "/" + body["container"].toString()
+                journal?.collection(source, keys, body["uncertain"] != JsonPrimitive(0) || body["coverage_uncertain"]==JsonPrimitive(true))
+            }
+        }
 }

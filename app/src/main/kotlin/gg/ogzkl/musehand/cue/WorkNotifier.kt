@@ -6,6 +6,7 @@ package gg.ogzkl.musehand.cue
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
+import gg.ogzkl.musehand.DevicePhase
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
@@ -26,6 +27,15 @@ class WorkNotifier(private val context: Context) : CommandListener {
     var onProgress: (String) -> Unit = {}
     private var cue = WorkCue()
     private var atWork = 0
+    private var reads = 0
+
+    private fun publishPhase() {
+        status.devicePhase.value = when {
+            atWork == 0 -> DevicePhase.IDLE
+            reads == atWork -> DevicePhase.READING
+            else -> DevicePhase.EXECUTING
+        }
+    }
     private val lock = Any()
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val status = context.museHand.status
@@ -36,10 +46,14 @@ class WorkNotifier(private val context: Context) : CommandListener {
     init {
         // A restarted service has a new cue even if the process survived.
         status.working.value = false
+        publishPhase()
     }
 
     private fun begin(command: String) {
+        journal.commandStarted()
         atWork++
+        if (command == "phone.screen") reads++
+        publishPhase()
         status.quietTurn.value = false
         status.turnComplete.value = false
         if (!WorkCue.isJob(command)) {
@@ -86,11 +100,15 @@ class WorkNotifier(private val context: Context) : CommandListener {
             synchronized(lock) {
                 if (cue === owner) {
                     atWork--
+                    if (command == "phone.screen") reads--
+                    publishPhase()
                     readOnly = readOnly && entry != null && entry.ok && !entry.loopWarning && !entry.unverified &&
                         (command == "phone.screen" || entry.optimization["passive_check"] == "true")
                     val lastTool = now()
                     if (entry?.ok == true && cue.isWorking) {
                         if (command == "phone.screen") journal.observe(entry.optimization["result_signal"])
+                        if (entry.optimization["note_titles_present"]=="true") journal.observe("note_read")
+                        if (entry.optimization["note_content_reobserved"]=="true") journal.observe("note")
                         if (command == "phone.type" && entry.optimization["expect_matched"] == "true" &&
                             entry.optimization["note_readback"] == "true") journal.observe("note")
                     }
@@ -108,19 +126,32 @@ class WorkNotifier(private val context: Context) : CommandListener {
     /** Called about twice a second by the link service. */
     fun tick() {
         val event = synchronized(lock) {
-            val result = cue.finishTurn(now(), atWork, status.talk.value, status.textInFlight.value,
-                status.turnComplete.value, status.quietTurn.value, readOnly, outcome.resolve(true) == TaskEnd.DONE)
+            val waiting = journal.waiting.value != null && journal.awaiting()
+            val result = if (waiting && atWork == 0 && cue.isWorking && !status.textInFlight.value &&
+                status.talk.value == gg.ogzkl.musehand.core.cue.TalkPhase.IDLE) {
+                cue = WorkCue()
+                WorkCue.Event.Finished(false,null)
+            } else cue.finishTurn(now(), atWork, status.talk.value, status.textInFlight.value,
+                status.turnComplete.value, status.quietTurn.value, readOnly, outcome.resolve(true) in setOf(TaskEnd.DONE,TaskEnd.RECOVERED) && journal.missing().isEmpty(), journal.proven())
                 as? WorkCue.Event.Finished ?: return
             val resolved = outcome.resolve(result.ok)
-            val reason = if (resolved in setOf(TaskEnd.DONE, TaskEnd.RECOVERED, TaskEnd.UNVERIFIED) &&
+            val reason = if (resolved !in setOf(TaskEnd.BLOCKED,TaskEnd.TIMEOUT) && waiting)
+                TaskEnd.WAITING_INPUT
+            else if (resolved in setOf(TaskEnd.DONE, TaskEnd.RECOVERED, TaskEnd.UNVERIFIED) &&
                 journal.missing().isNotEmpty()) TaskEnd.PARTIAL else resolved
             val success = reason == TaskEnd.DONE || reason == TaskEnd.RECOVERED
-            status.trace.tasks.finish(SystemClock.uptimeMillis(), success)
+            if (reason == TaskEnd.WAITING_INPUT) status.trace.tasks.pauseForReply()
+            else status.trace.tasks.finish(SystemClock.uptimeMillis(), success)
             journal.finish(reason)
             status.working.value = false
             lastNotice = null
             manager.cancel(Notifications.ID_WORK)
             result.copy(ok = success, reply = result.reply.takeIf { success })
+        }
+        if (journal.end.value == TaskEnd.WAITING_INPUT) {
+            if (!status.appInFront.value && canNotify()) manager.notify(Notifications.ID_RESULT,
+                Notifications.result(context, context.getString(R.string.result_reply_title), journal.message(TaskEnd.WAITING_INPUT), true))
+            return
         }
         if (!WorkCue.maySound(status.talk.value)) return
         val end = journal.end.value
@@ -150,6 +181,8 @@ class WorkNotifier(private val context: Context) : CommandListener {
             journal.finish(reason)
         }
         atWork = 0
+        reads = 0
+        publishPhase()
         status.turnComplete.value = false
         cue = WorkCue()
         status.working.value = false

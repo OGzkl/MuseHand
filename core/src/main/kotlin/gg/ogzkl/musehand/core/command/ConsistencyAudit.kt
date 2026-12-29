@@ -60,8 +60,29 @@ internal object ConsistencyAudit {
         val shizukuCustomView = phone.readiness().shizukuActive && target.clickable &&
             target.resourceId == null && target.text.length <= 24 &&
             target.role !in setOf(null, "TextView", "Button")
-        if (!ambiguous && !retry && !image && !shizukuCustomView && !price.containsMatchIn(target.text) &&
-            !state.matches(target.text) && target.role !in setOf("Switch", "ToggleButton", "CheckBox")) return
+        val isolated = target.within.isNullOrBlank() && (!target.enabled || target.text.trim().length<2 ||
+            target.width<=0 || target.height<=0 || !target.text.any { it.isLetter() } || target.text.any { it.isDigit() })
+        val reason = when {
+            ambiguous -> "ambiguous"
+            retry -> "retry"
+            image -> "image"
+            price.containsMatchIn(target.text) -> "price"
+            state.matches(target.text) || target.role in setOf("Switch","ToggleButton","CheckBox") -> "state"
+            shizukuCustomView && (phone.taskAdvice?.feature("graded_audit")==false || isolated || target.guardedClick ||
+                target.dialogPart!=null || snap.visualFallbackSuggested || ScreenSafety.yellowAction(target)!=null) -> "custom"
+            else -> {
+                phone.diagnostics?.mark("audit_level",if (shizukuCustomView) "target" else "direct")
+                return
+            }
+        }
+        val started=System.nanoTime()
+        val structural=phone.lastStructuralMs()
+        val touch=phone.touchEpoch()
+        val strict=reason!="custom" || target.guardedClick || target.dialogPart!=null ||
+            snap.visualFallbackSuggested || ScreenSafety.yellowAction(target)!=null || phone.taskAdvice?.feature("graded_audit")==false
+        phone.diagnostics?.mark("audit_level",if(strict) "strict" else "region")
+        try {
+        phone.diagnostics?.mark("audit_trigger",reason)
         phone.diagnostics?.mark("visual_audit","insufficient")
         val before = frames.state(snap) ?: throw InputStopped()
         val w = snap.width
@@ -69,9 +90,10 @@ internal object ConsistencyAudit {
         val region = listOf((target.left - 5) / w, (target.top - 6) / h,
             (target.right + 5) / w, (target.bottom + 6) / h).joinToString(",") { it.coerceIn(0.0, 1.0).toString() }
         val v = VisionRequest(true, region, false, false, emptyList(), Point(w, h), "audit/" + frames.key(before))
-        val shot = phone.screenshot(ShotRequest(0.75, 0, v) { frames.valid(before, strict = true) })
+        fun valid() = frames.valid(before, strict = strict) && phone.lastStructuralMs()==structural && phone.touchEpoch()==touch
+        val shot = phone.screenshot(ShotRequest(0.75, 0, v) { valid() })
         if (shot is Screenshot.Unavailable && shot.reason == "protected_content") throw HumanRequired()
-        if (!frames.valid(before, strict = true) || shot is Screenshot.Unavailable && shot.reason == "screen_changed")
+        if (!valid() || shot is Screenshot.Unavailable && shot.reason == "screen_changed")
             throw InputStopped()
         if (shot !is Screenshot.Local || v.width <= 0 || v.height <= 0) return
         val lines = v.lines ?: return
@@ -87,5 +109,8 @@ internal object ConsistencyAudit {
             throw AuditBlocked(target.text, evidence)
         }
         phone.diagnostics?.mark("visual_audit",if (clean(target.text)==clean(evidence)) "exact" else "inconclusive")
+        } finally {
+            phone.diagnostics?.mark("audit_ms",(System.nanoTime()-started)/1000000L)
+        }
     }
 }

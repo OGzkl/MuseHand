@@ -23,7 +23,7 @@ class GadgetToolsTest {
             "phone.operation" to Triple(mapOf("operation_id" to "string"), emptyMap(), 15000),
             "phone.wait" to Triple(emptyMap(), mapOf("package" to "string", "label" to "string", "text_gone" to "string",
                 "visual_stable" to "boolean", "resource_id" to "string", "timeout_ms" to "integer"), 30000),
-            "phone.read_list" to Triple(emptyMap(), mapOf("package" to "string", "container" to "string", "direction" to "string", "item_key" to "string", "max_items" to "integer", "timeout_ms" to "integer", "max_scrolls" to "integer", "stop_text" to "string"), 30000),
+            "phone.read_list" to Triple(emptyMap(), mapOf("package" to "string", "container" to "string", "direction" to "string", "item_key" to "string", "resume_after" to "string", "max_items" to "integer", "timeout_ms" to "integer", "max_scrolls" to "integer", "stop_text" to "string"), 30000),
             "camera.capture" to Triple(emptyMap(), mapOf("quality" to "number", "region" to "string"), 30000),
             "phone.screen" to Triple(emptyMap(), mapOf("auto_route" to "boolean", "auto_roi" to "boolean", "navigation" to "boolean", "destination" to "string", "include_image" to "boolean", "upload" to "boolean",
                 "since_observation_id" to "string", "ocr" to "boolean", "detailed" to "boolean",

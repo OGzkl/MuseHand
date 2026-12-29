@@ -133,12 +133,26 @@ class OptimizationAppTest {
         val active = kotlinx.coroutines.flow.MutableStateFlow(true)
         val job = buf.watch(this, active)
         try {
-            kotlinx.coroutines.delay(50)
+            kotlinx.coroutines.withTimeout(3000) {
+                while ("window_open" !in logged) kotlinx.coroutines.delay(10)
+            }
             assertNotNull(buf.snapshot())
             assertTrue("fg_lock_wait" in logged)
             assertTrue("fg_lock_wait_ms" in diag.snapshot())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(150))
+            buf.inputStarting()
+            assertNotNull(buf.snapshot())
+            buf.completed("phone.tap",ok=true,attempted=true)
+            assertEquals("true",diag.snapshot()["action_preview"])
+            assertNotNull(buf.preview())
+            assertNull(buf.preview())
+            buf.inputStarting()
+            buf.completed("phone.tap",ok=true,attempted=true)
+            assertNull(buf.preview())
             confirming = true
-            kotlinx.coroutines.delay(300)
+            kotlinx.coroutines.withTimeout(3000) {
+                while ("guard_paused" !in logged) kotlinx.coroutines.delay(10)
+            }
             assertTrue("guard_paused" in logged)
         } finally {
             active.value = false

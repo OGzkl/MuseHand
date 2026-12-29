@@ -9,8 +9,12 @@ class InputDiagnostics {
     fun reset(generation: Long? = null) { inputGeneration = generation; data.clear() }
     fun snapshot():Map<String,String> = data.toMap()
     fun mark(key:String,value:Any) {
+        if (key=="dispatch_ms") data["dispatch_at_uptime_ms"]=value.toString()
         val v=value.toString()
         if (v.length<=64 && v.all { it.isLetterOrDigit() || it=='_' || it=='-' || it=='.' }) data[key]=v
+    }
+    fun dispatched(at:Long) {
+        data["dispatch_at_uptime_ms"]?.toLongOrNull()?.let { mark("dispatch_duration_ms",(at-it).coerceAtLeast(0)) }
     }
     fun usable(channel:String,now:Long) = now >= (health[channel]?.second ?: 0L)
     fun outcome(channel:String,ok:Boolean,now:Long) {
@@ -22,6 +26,8 @@ class InputDiagnostics {
 
 internal fun failureCategory(error:String?):String? = when {
     error==null -> null
+    error.startsWith("invalid timeout") -> "invalid_timeout_range"
+    error=="condition timeout" -> "wait_condition_timeout"
     "appNotFound" in error -> "open_name_not_found"
     "appNotOpened" in error -> "open_foreground_timeout"
     error.startsWith("unknown system page") -> "open_page_unsupported"

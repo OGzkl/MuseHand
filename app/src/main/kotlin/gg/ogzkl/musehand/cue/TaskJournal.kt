@@ -1,6 +1,8 @@
 package gg.ogzkl.musehand.cue
 
 import android.content.Context
+import gg.ogzkl.musehand.core.muse.Interaction
+import gg.ogzkl.musehand.core.muse.CollectionProgress
 import gg.ogzkl.musehand.R
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -13,6 +15,52 @@ internal class TaskJournal(private val context: Context) {
     val end = MutableStateFlow(if (saved == "active") TaskEnd.INTERRUPTED
         else TaskEnd.values().firstOrNull { it.name == saved })
     val dock = MutableStateFlow(false)
+    val waiting = MutableStateFlow<Interaction?>(null)
+    private var candidate: Interaction? = null
+    val advice = gg.ogzkl.musehand.core.command.TaskAdvice { app?.evaluation?.capabilityEnabled(it) != false }
+    private var progress = CollectionProgress()
+    private var waitingSince = 0L
+
+    @Synchronized fun reply(value: Interaction) {
+        val prior = candidate
+        candidate = when {
+            prior != null && value.widget && value.text.isBlank() -> prior.copy(widget = true)
+            prior?.kind == "choice" && value.kind == null ->
+                Interaction.parse(prior.text.takeLast(800) + "\n" + value.text)
+                    .takeIf { it.options.size > prior.options.size }?.copy(widget = prior.widget)
+            else -> value.takeIf { it.kind != null }
+        }
+    }
+    @Synchronized fun commandStarted() { candidate = null; waiting.value = null }
+    @Synchronized fun awaiting() = candidate != null
+    @Synchronized fun closeDialogue(): Boolean {
+        val prompt = candidate ?: return false
+        waiting.value = prompt
+        waitingSince = android.os.SystemClock.elapsedRealtime()
+        if (!active) end.value = TaskEnd.WAITING_INPUT
+        return true
+    }
+    @Synchronized fun remainingWait() =
+        (600000L - (android.os.SystemClock.elapsedRealtime() - waitingSince)).coerceAtLeast(0L)
+
+    @Synchronized fun expire(prompt: Interaction) {
+        if (waiting.value === prompt && remainingWait() == 0L) newTurn()
+    }
+
+    @Synchronized fun startDialogue(): Boolean {
+        val resume = waiting.value != null && remainingWait() > 0L
+        if (!resume) newTurn()
+        waiting.value = null
+        candidate = null
+        end.value = null
+        return resume
+    }
+    @Synchronized fun collection(scope: String, ids: List<String>, uncertain: Boolean) {
+        if (!active || ids.isEmpty()) return
+        val added = progress.add(scope,ids,uncertain)
+        app?.evaluation?.collection(progress.count,added,progress.target,progress.uncertain)
+    }
+    @Synchronized fun countHint(): Pair<Int,Int?> = progress.count to progress.target
 
     @Synchronized fun begin() {
         app?.evaluation?.begin()
@@ -24,11 +72,16 @@ internal class TaskJournal(private val context: Context) {
 
     @Synchronized fun finish(reason: TaskEnd) {
         if (!active) return
+        if (reason != TaskEnd.WAITING_INPUT) {
+            advice.reset()
+            candidate = null
+            waiting.value = null
+        }
         app?.evaluation?.finish(reason.name)
         active = false
         prefs.edit().putString("state", reason.name).apply()
         end.value = reason
-        if (app != null && app.prefs.agreed.value && app.pairing.paired.value)
+        if (reason != TaskEnd.WAITING_INPUT && app != null && app.prefs.agreed.value && app.pairing.paired.value)
             app.chat.add(message(reason), notice = true)
         dock.value = true
     }
@@ -39,6 +92,8 @@ internal class TaskJournal(private val context: Context) {
             context.getString(when (it) {
                 "quote" -> R.string.no_quote
                 "route" -> R.string.no_route
+                "collection" -> R.string.no_collection
+                "note_read" -> R.string.no_note_read
                 else -> R.string.no_note
             })
         }).joinToString(" ")
@@ -47,18 +102,34 @@ internal class TaskJournal(private val context: Context) {
     private val requested = mutableSetOf<String>()
     private val seen = mutableSetOf<String>()
     @Synchronized fun goals(text: String) {
+        progress.goal(text)
+        advice.goal(text,progress.target)
         if (Regex("路线|导航|怎么走|公交换乘").containsMatchIn(text)) requested.add("route")
         if (Regex("价格|报价|比价|多少钱|最低价").containsMatchIn(text)) requested.add("quote")
-        if (Regex("笔记|便签|备忘录").containsMatchIn(text)) requested.add("note")
+        gg.ogzkl.musehand.core.command.NoteIntent.parse(text)?.let {
+            requested.add(if (it.readOnly) "note_read" else "note")
+        }
     }
 
     @Synchronized fun observe(signal: String?) {
         if (active && signal != null) seen.add(signal)
     }
 
-    @Synchronized fun missing() = requested - seen
+    @Synchronized fun proven() = app?.evaluation?.capabilityEnabled("evidence_finish")!=false && requested.isNotEmpty() && missing().isEmpty()
+
+    @Synchronized fun missing(): Set<String> {
+        val missing = (requested - seen).toMutableSet()
+        val target = progress.target
+        if (target != null && progress.count > 0 && (progress.count < target || progress.uncertain))
+            missing.add("collection")
+        return missing
+    }
 
     @Synchronized fun newTurn() {
+        candidate = null
+        waiting.value = null
+        advice.reset()
+        progress = CollectionProgress()
         requested.clear()
         seen.clear()
         if (!active) {

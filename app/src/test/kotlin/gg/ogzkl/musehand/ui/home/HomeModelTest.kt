@@ -5,6 +5,7 @@ package gg.ogzkl.musehand.ui.home
 
 import gg.ogzkl.musehand.AppStatus.Link
 import gg.ogzkl.musehand.R
+import gg.ogzkl.musehand.DevicePhase
 import gg.ogzkl.musehand.avatar.MuseLook
 import gg.ogzkl.musehand.avatar.MuseMode
 import gg.ogzkl.musehand.core.cue.TalkPhase
@@ -15,6 +16,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeModelTest {
+    private fun HomeInputs.shown(device: DevicePhase = DevicePhase.IDLE, finishing: Boolean = false) =
+        displayPhase(HomeModel.of(this).phase, device, finishing)
+
+    @Test fun waitReadExecuteAndFinishAreDistinct() {
+        val turn = ready.copy(talk = TalkPhase.THINKING)
+        assertEquals(R.string.talk_thinking, turn.shown())
+        assertEquals(R.string.home_reading_screen, turn.shown(DevicePhase.READING))
+        val work = turn.copy(working = true)
+        assertEquals(R.string.home_device_command, work.shown(DevicePhase.EXECUTING))
+        assertEquals(R.string.home_wait_next, work.shown())
+        assertEquals(R.string.home_finishing, work.shown(finishing = true))
+        assertEquals(R.string.home_phase_ready, ready.shown(finishing = true))
+    }
+
+    @Test fun linkPauseAndAnswerTakePriorityOverIdleWait() {
+        val work = ready.copy(working = true, talk = TalkPhase.THINKING)
+        assertEquals(R.string.link_retrying, work.copy(link = Link.Retrying("transport")).shown(DevicePhase.READING))
+        assertEquals(R.string.link_connecting, work.copy(link = Link.Connecting).shown())
+        assertEquals(R.string.home_phase_paused, work.copy(paused = true).shown(DevicePhase.EXECUTING))
+        val answering = work.copy(talk = TalkPhase.ANSWERING)
+        assertEquals(HomeModel.of(answering).phase, answering.shown(finishing = true))
+    }
+
     private val ready = HomeInputs(
         essentials = true, stepsLeft = 0, link = Link.Ready, talk = TalkPhase.IDLE,
         paused = false, running = true, working = false,

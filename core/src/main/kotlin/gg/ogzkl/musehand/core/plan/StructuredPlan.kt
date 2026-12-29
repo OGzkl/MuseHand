@@ -48,7 +48,8 @@ internal object StructuredPlan {
         require(array.size <= PilotPlan.MAX_STEPS) { "too many steps (max ${PilotPlan.MAX_STEPS})" }
         val steps = mutableListOf<Step>()
         array.forEachIndexed { idx, entry ->
-            val obj = entry as? JsonObject ?: throw IllegalArgumentException("step ${idx + 1}: must be an object")
+            val original = entry as? JsonObject ?: throw IllegalArgumentException("step ${idx + 1}: must be an object")
+            val obj=PlanCompatibility.normalize(original,idx)
             val action = trimmedStr(obj, "action")?.lowercase() ?: throw IllegalArgumentException("step ${idx + 1}: missing action")
             when (action) {
                 "home" -> {

@@ -4,7 +4,7 @@
     <string name="prep_standard">Standard</string>
     <string name="prep_smart">Adaptive</string>
     <string name="prep_high">Performance</string>
-    <string name="defer_updates">Defer supported update and rating prompts during tasks</string>
+    <string name="defer_updates">Defer recognized update, beta invitation and rating dialogs during tasks</string>
     <string name="remember_navigation">Remember verified Settings navigation hints for 7 days (turn off to clear)</string>
     <string name="guide_only">Guide only · Muse reads and highlights, you operate</string>
     <string name="voice_correct_hint">Tap to stop. Hold to interrupt and give a voice correction.</string>

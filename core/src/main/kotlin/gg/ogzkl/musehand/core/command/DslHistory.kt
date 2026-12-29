@@ -31,6 +31,8 @@ internal class DslHistory(private val clock: Clock) {
             put("delete", old.lines.size - start - tail)
             put("insert", JsonArray(lines.subList(start, lines.size - tail).map(::JsonPrimitive)))
         }
+        // Bound work on complete rewrites. Quoted keys differ by one byte.
+        if (start==0 && tail==0 && lines.isNotEmpty()) return
         if (patch.toString().toByteArray().size >= full.toString().toByteArray().size) return
         out.remove("screen_dsl")
         out["dsl_delta"] = patch
