@@ -126,6 +126,7 @@ class WorkNotifier(private val context: Context) : CommandListener {
     /** Called about twice a second by the link service. */
     fun tick() {
         val event = synchronized(lock) {
+            if (journal.listening) return
             val waiting = journal.waiting.value != null && journal.awaiting()
             val result = if (waiting && atWork == 0 && cue.isWorking && !status.textInFlight.value &&
                 status.talk.value == gg.ogzkl.musehand.core.cue.TalkPhase.IDLE) {
@@ -142,6 +143,8 @@ class WorkNotifier(private val context: Context) : CommandListener {
             val success = reason == TaskEnd.DONE || reason == TaskEnd.RECOVERED
             if (reason == TaskEnd.WAITING_INPUT) status.trace.tasks.pauseForReply()
             else status.trace.tasks.finish(SystemClock.uptimeMillis(), success)
+            context.museHand.evaluation.decision(reason.name,resolved.name,outcome.pendingCount,outcome.unmetCount,
+                journal.missing(),status.turnComplete.value,status.quietTurn.value)
             journal.finish(reason)
             status.working.value = false
             lastNotice = null
@@ -177,9 +180,12 @@ class WorkNotifier(private val context: Context) : CommandListener {
     /** The owner pressed Stop: the working notice goes at once. */
     internal fun stopped(reason: TaskEnd = TaskEnd.STOP) = synchronized(lock) {
         if (cue.isWorking) {
+            context.museHand.evaluation.decision(reason.name,outcome.resolve(false).name,outcome.pendingCount,
+                outcome.unmetCount,journal.missing(),status.turnComplete.value,status.quietTurn.value)
             status.trace.tasks.finish(SystemClock.uptimeMillis(), false, interrupted = true)
             journal.finish(reason)
         }
+        journal.listening=false
         atWork = 0
         reads = 0
         publishPhase()

@@ -28,8 +28,9 @@ internal class StaticPath(private val phone:PhoneActions,private val clock:Clock
     }
     fun confirm(s:ScreenSnapshot,target:ScreenItem,next:Step?) {
         if(!active) return
+        if(s.activeWindow!=null && s.activeWindow!=phone.windowId()) stop("window_changed")
         if(!FormFields.safe(s)) stop("unsafe_page")
-        if(next is Step.See && ScreenText.exactMatches(s.items,next.labels).isNotEmpty())
+        if(next is Step.See && ScreenText.exactMatches(s.evidence(),next.labels).isNotEmpty())
             stop("preexisting_assertion")
         previous?.let { old ->
             if(old.packageName!=s.packageName || old.items.any { it.centerX==target.centerX && it.centerY==target.centerY && it.text==target.text })
@@ -41,7 +42,7 @@ internal class StaticPath(private val phone:PhoneActions,private val clock:Clock
         if(!same(e,s) || !FormFields.safe(s)) stop("changed_after_probe")
     }
     private fun same(a:ScreenSnapshot,b:ScreenSnapshot)=a.packageName==b.packageName &&
-        a.visiblePackages==b.visiblePackages && a.keyboardVisible==b.keyboardVisible &&
+        a.activeWindow==b.activeWindow && a.visiblePackages==b.visiblePackages && a.keyboardVisible==b.keyboardVisible &&
         a.width==b.width && a.height==b.height && a.items.map { it.copy(ref=null) }==b.items.map { it.copy(ref=null) }
     suspend fun ready(before:ScreenSnapshot,next:Step?,window:Int,start:Long,check:()->Unit,read:suspend ()->ScreenSnapshot?):Boolean {
         fun fallback(reason:String):Boolean { d?.mark("static_fallback",reason);d?.mark("static_step_$step",reason);return false }

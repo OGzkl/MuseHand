@@ -46,6 +46,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     }
     override val taskAdvice get() = (app as? gg.ogzkl.musehand.MuseHandApp)?.journal?.advice
     override val diagnostics = gg.ogzkl.musehand.core.command.InputDiagnostics()
+    override val imageDelivery get() = (app as gg.ogzkl.musehand.MuseHandApp).prefs.imageDelivery.value
     override val speed get() = (app as gg.ogzkl.musehand.MuseHandApp).prefs.actionSpeed.value
     override val keyboardSuppressed get() = service?.keyboardHidden == true
     private val app = context.applicationContext

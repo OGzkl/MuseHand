@@ -11,6 +11,14 @@ class VisionRequest(val ocr: Boolean, val region: String?, val inspect: Boolean,
     var icons = emptyList<ScreenItem>()
     var grid: IntArray? = null
     var reused = false
+    var digestMs = 0L
+    var recognizeMs = 0L
+    fun recordOcr(d:InputDiagnostics?) {
+        d?.mark("ocr_source",ocrSource)
+        d?.mark("ocr_digest_ms",digestMs)
+        d?.mark("ocr_recognize_ms",recognizeMs)
+    }
+    var ocrSource = "unknown"
     var reduced = false
     var elapsed = 0L
     fun scaled(items: List<ScreenItem>, frame: Screenshot.Frame): List<ScreenItem> {

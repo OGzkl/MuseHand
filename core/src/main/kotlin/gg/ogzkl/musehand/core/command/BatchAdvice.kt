@@ -13,7 +13,7 @@ internal class BatchAdvice {
     private var scope=""
     private var priorRole:String?=null
     private var retryPending=false
-    fun retry() { if(offered.endsWith("/same_page")) { offered="";retryPending=true } }
+    fun retry() { if(offered.endsWith("/same_page") || offered.endsWith("/cross_page")) { offered="";retryPending=true } }
     fun reset() { values=null;query=null;note=false;submitted=null;scope="";retryPending=false;offered="";issued=0L }
     fun goal(text:String):Boolean {
         reset()
@@ -26,7 +26,8 @@ internal class BatchAdvice {
         }
         val match=verb.find(task) ?: return false
         val tail=task.substring(match.range.last+1).trim().removePrefix("一下").trim()
-        val value=quoted.find(tail)?.groupValues?.get(1) ?: named.matchEntire(tail)?.groupValues?.get(1)
+        val title=tail.replaceFirst(Regex("^(?:电影|电视剧|纪录片|歌曲|小说)(?=.{2,}的(?:介绍|剧情简介)|[《“])"),"").trim()
+        val value=quoted.find(title)?.groupValues?.get(1) ?: named.matchEntire(title)?.groupValues?.get(1)
         if(value!=null && !unsafe.containsMatchIn(task) && !value.contains("以及") &&
             !value.contains("然后") && !value.contains("或者") && value.none { it.code<32 })
             query=value.trim().takeIf { it.length in 2..36 && it.any(Char::isLetter) }

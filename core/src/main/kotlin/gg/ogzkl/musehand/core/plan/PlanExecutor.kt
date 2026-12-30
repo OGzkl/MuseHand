@@ -76,6 +76,7 @@ class PlanExecutor(
                     if (step!=Step.Enter) search.clear()
                     if (step !is Step.Fill && step !is Step.See && step !is Step.Wait) form.reset()
                     ahead.advance(plan.steps, index)
+                    preparation?.begin(step)
                     checks.before(step)
                     readOnlyTail = plan.steps.drop(index+1).all { it is Step.See || it is Step.Wait ||
                         it is Step.WaitUntil || it is Step.OpenPage && it.page in setOf(SystemPage.DISPLAY,SystemPage.SOUND) }
@@ -85,7 +86,7 @@ class PlanExecutor(
                     stop.reason
                 }
                 done += RunReport.StepResult(index, reason, clock.nowMs() - started)
-                if (reason == Reason.OK) preparation?.latency(clock.nowMs() - started)
+                if (reason == Reason.OK) preparation?.latency(clock.nowMs() - started, step)
                 if (reason != Reason.OK) return RunReport(RunReport.Outcome.NOT_VERIFIED, reason, index, done)
                 onCompleted(index + 1, baseline)
             }
@@ -171,7 +172,7 @@ class PlanExecutor(
         fun matches(s: ScreenSnapshot, labels: List<String>): List<gg.ogzkl.musehand.core.command.ScreenItem> {
             if (s.packageName != pkg || phone.activePackage() != pkg || s.items.any { it.password })
                 throw Stop(Reason.POLICY)
-            return ahead.match(s.items, labels).filter {
+            return ahead.match(s, labels, pkg).filter {
                 !it.editable && (it.app == null || it.app == pkg)
             }.distinctBy { it.centerX to it.centerY }
         }
@@ -289,7 +290,7 @@ class PlanExecutor(
         confirmed()
     }
     private suspend fun expectGone(labels: List<String>) {
-        waitFor(minOf(tuning.seeMs, remaining())) { ahead.match(it, labels, phone.activePackage(), foldCache).isEmpty() } ?: throw Stop(Reason.NOT_SEEN)
+        waitFor(minOf(tuning.seeMs, remaining())) { it.canVerifyGone(phone) && ahead.match(it, labels, phone.activePackage(), foldCache).isEmpty() } ?: throw Stop(Reason.NOT_SEEN)
         confirmed()
     }
 

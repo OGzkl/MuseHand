@@ -208,7 +208,7 @@ class PhoneDispatcher(
             resetObservations()
             lastScope = scope
         }
-        preparation?.arrive(command)
+        preparation?.arrive(command,device.diagnostics,generation,touchAtStart)
         foldCache = ScreenText.FoldCache(preparation?.textCacheEnabled() ?: true)
         results.foldCache = foldCache
         results.response = Params(params); results.compiled = preparation?.compile(results.response)
@@ -230,7 +230,7 @@ class PhoneDispatcher(
                         frames.clear(keepSignature = command in setOf("phone.swipe", "phone.key", "phone.back", "phone.home", "phone.open"))
                     checkTouch()
                     guardWindow()
-                    if (pendingSync.get()) resync(command) else {
+                    if (pendingSync.get() && command!="phone.operation") resync(command) else {
                         listener.progress(command, 0, 0)
                         router.perform(command, Params(params), arrived).also { response ->
                             checkTouch()
@@ -277,9 +277,10 @@ class PhoneDispatcher(
                 if(diag.snapshot().containsKey("local_flow")) diag.mark("local_total_ms",clock.nowMs()-arrived)
             }
             device.diagnostics?.mark("generation_changed", generation != gate.generation)
-            if (result["ok"]==JsonPrimitive(true) && generation==gate.generation && !owner().paused)
+            val success = result["ok"]==JsonPrimitive(true) && generation==gate.generation && !owner().paused && device.touchEpoch()==touchAtStart
+            preparation?.finish(success)
+            if (success)
                 preparation?.prepare(lastScreen?.let(owner()::readable),generation,touchAtStart)
-            else preparation?.cancel()
             val needsFollowup = ObservationFeedback.needsFollowup(command, response)
             (device as? PageObserver)?.completed(command,result["ok"]==JsonPrimitive(true),op?.attempted==true,needsFollowup)
             return done(record, command, arrived, response, queue)

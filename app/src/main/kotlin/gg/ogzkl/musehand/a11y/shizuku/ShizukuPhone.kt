@@ -3,6 +3,7 @@
 
 package gg.ogzkl.musehand.a11y.shizuku
 
+import gg.ogzkl.musehand.a11y.TreeContract
 import android.content.Context
 import android.graphics.BitmapFactory
 import gg.ogzkl.musehand.MuseHandApp
@@ -72,7 +73,9 @@ class ShizukuPhone(
         return when {
             shizuku == null -> local
             local == null -> shizuku
-            shizuku.packageName != local.packageName -> fallback.snapshot()
+            shizuku.packageName != local.packageName || shizuku.activeWindow != null && local.activeWindow != null &&
+                shizuku.activeWindow != local.activeWindow -> fallback.snapshot()
+            shizuku.incomplete && !local.incomplete && !shizuku.protectedContent -> local
             shizuku.protectedContent || shizuku.items.size > local.items.size -> shizuku
             else -> local
         }
@@ -233,7 +236,7 @@ class ShizukuPhone(
 
     override suspend fun screenshot(request: ShotRequest): Screenshot {
         // Keep local vision/OCR/SoM marks on the native HardwareBuffer path; accelerate pure frame capture via Shell (no 333 ms cap).
-        val remote = if (request.vision == null && request.crop == null && request.marks.isEmpty()) ShizukuBridge.service(appContext, prefs) else null
+        val remote = if (!request.watchSurface && request.vision == null && request.crop == null && request.marks.isEmpty()) ShizukuBridge.service(appContext, prefs) else null
         if (remote == null || !fallback.diagnostics.usable("capture",android.os.SystemClock.uptimeMillis())) return fallback.screenshot(request)
         if (!request.valid()) return Screenshot.Unavailable("screen_changed")
         val service = PilotAccessibilityService.current
@@ -270,7 +273,9 @@ class ShizukuPhone(
 
     internal fun parseSnapshot(json: String, widthDp: Double, heightDp: Double): ScreenSnapshot? {
         val obj = JSONObject(json)
-        val active = obj.optString("active", "").ifEmpty { null }
+        val active = obj.optString("active", "").takeUnless { obj.isNull("active") || it.isBlank() }
+        val current = obj.optInt("activeWindow",-1).takeIf { it>=0 }
+        if (obj.has("limit")) fallback.diagnostics.mark("tree_limit",obj.optString("limit"))
         val keyboard = obj.optBoolean("keyboard", false)
         val incomplete = obj.optBoolean("incomplete", false)
         val visualFallback = obj.optBoolean("visualFallback", false)
@@ -310,6 +315,7 @@ class ShizukuPhone(
                     row = if (o.has("row")) o.optInt("row") else null,
                     column = if (o.has("col")) o.optInt("col") else null,
                     app = o.optString("app", "").ifEmpty { null },
+                    dialogPart = TreeContract.dialog(o.optString("dialog")),
                     resourceId = o.optString("rid", "").ifEmpty { null },
                     within = o.optString("w", "").ifEmpty { null },
                     listKey = o.optString("lk", "").ifEmpty { null },
@@ -320,8 +326,9 @@ class ShizukuPhone(
         return ScreenSnapshot(
             width = widthDp,
             height = heightDp,
-            items = ScreenItems.arrange(raw, widthDp, heightDp, full = true),
+            items = ScreenItems.arrange(raw.filterNot { TreeContract.notification(it.app,active,it.windowId,current,it.editable,it.text) }, widthDp, heightDp, full = true),
             packageName = active,
+            activeWindow = current,
             keyboardVisible = keyboard,
             visiblePackages = packages,
             protectedContent = protected,

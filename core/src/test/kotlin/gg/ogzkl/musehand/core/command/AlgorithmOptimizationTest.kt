@@ -58,13 +58,13 @@ class AlgorithmOptimizationTest {
             listOf(it.text, it.left.roundToInt(), it.top.roundToInt(), it.right.roundToInt(), it.bottom.roundToInt(),
                 it.checked, it.selected, it.focused)
         }.hashCode() * 31 + snap.packageName.hashCode()
-        assertEquals(expectedOf, TreeSignature.of(snap))
+        assertEquals(expectedOf, TreeSignature.content(snap))
 
         val expectedStructural = items.map {
             listOf(TreeSignature.foldDynamic(it.text), it.left.roundToInt(), it.top.roundToInt(), it.right.roundToInt(), it.bottom.roundToInt(),
                 it.checked, it.selected, it.focused, it.editable, it.clickable, it.role, it.row, it.column)
         }.hashCode() * 31 + snap.packageName.hashCode()
-        assertEquals(expectedStructural, TreeSignature.structural(snap))
+        assertEquals(expectedStructural, TreeSignature.layout(snap))
 
         for (item in items) {
             val refStruct = listOf(item.role, item.app, item.windowId, item.within, item.listKey,

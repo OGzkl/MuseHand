@@ -99,8 +99,24 @@ internal class Evaluation(private val context: Context) {
         }
     }
 
-    fun prediction(type: String, capability: String, ms: Long) = log(false) {
-        event("prediction",JSONObject().put("event",type).put("capability",capability).put("ms",ms))
+    internal fun decision(reason:String, resolved:String, pending:Int, unmet:Int, missing:Set<String>, complete:Boolean, quiet:Boolean) = log {
+        event("end_decision",JSONObject().put("reason",reason).put("resolved",resolved)
+            .put("pending",pending).put("unmet",unmet).put("missing",org.json.JSONArray(missing.sorted()))
+            .put("complete",complete).put("quiet",quiet).put("pending_calls",pendingCalls))
+    }
+
+    internal fun networkQueue(type:String,count:Int,bytes:Int,lag:Long) = log(false) {
+        event("network_queue",JSONObject().put("event",type).put("frames",count)
+            .put("queued_bytes",bytes).put("lag_ms",lag))
+    }
+
+    fun prediction(type: String, capability: String, ms: Long) {
+        val link = gg.ogzkl.musehand.core.link.InvocationContext.current.get()
+        log(false) {
+            if (link != null && link.batch != batch) return@log
+            event("prediction",JSONObject().put("event",type).put("capability",capability).put("ms",ms)
+                .put("call",link?.id).put("turn",link?.turn ?: turn),ownerJob=link?.job ?: job)
+        }
     }
     val rows = MutableStateFlow<List<Row>>(emptyList())
     val running = MutableStateFlow(false)
@@ -256,14 +272,15 @@ internal class Evaluation(private val context: Context) {
                 val o = JSONObject(c.getString(0))
                 val e = o.getString("event")
                 predictions[e] = (predictions[e] ?: 0)+1
-                if (e=="prepared") cost += o.getLong("ms")
+                if (e=="plan" && o.optString("capability")=="label_reuse") predictions["reused"]=(predictions["reused"] ?: 0)+1
+                if (e=="prepared" || e=="warm_attempt" || e=="cancelled") cost += o.getLong("ms")
             }
         }
         val hits = predictions["prediction_hit"] ?: 0
         val attempts = hits + (predictions["prediction_miss"] ?: 0)
         durations.sort()
         val n = durations.size
-        report.value = if (n==0) "" else "最新批次 · 命令成功 $ok/$n · P50 ${durations[(n-1)/2]} ms · P95 ${durations[(95*n-1)/100]} ms\n读屏 $reads 次 · 观测 $bytes B · 无变化 $noEffect · OCR 冲突 $conflicts · 恢复 $recoveries\n预测命中 $hits/$attempts · 索引复用 ${predictions["reused"] ?: 0} · 校验拒绝 ${predictions["guard_rejected"] ?: 0} · 预备累计 ${cost}ms"
+        report.value = if (n==0) "" else "最新批次 · 命令成功 $ok/$n · P50 ${durations[(n-1)/2]} ms · P95 ${durations[(95*n-1)/100]} ms\n读屏 $reads 次 · 观测 $bytes B · 无变化 $noEffect · OCR 冲突 $conflicts · 恢复 $recoveries\n预测命中 $hits/$attempts · 标签复用 ${predictions["reused"] ?: 0} · 校验拒绝 ${predictions["guard_rejected"] ?: 0} · OCR 预备耗时 ${cost}ms"
         if (n>0) report.value+="\n跳过重复操作 $skipped · 卡片 $cards · 去重 $duplicates · 局部截图 $roi" +
             routes.entries.joinToString("") { (name,v) -> " · $name ${v[0]}/${v[1]}" }
         if (calls>0) report.value+="\n请求 $calls 次 · 参数使用 "+coverage.entries.joinToString("  ") { "${it.key} ×${it.value}" }.ifEmpty { "无扩展参数" }
@@ -474,6 +491,9 @@ internal class Evaluation(private val context: Context) {
         val at = SystemClock.uptimeMillis()
         val category=reason?.lowercase()?.let {
             when {
+                "ping" in it || "pong" in it -> "heartbeat_timeout"
+                "reset by peer" in it -> "peer_reset"
+                "broken pipe" in it -> "broken_pipe"
                 "handshake" in it -> "handshake"
                 "token" in it || "forbidden" in it -> "auth"
                 "stream reset" in it -> "stream_reset"
@@ -494,7 +514,8 @@ internal class Evaluation(private val context: Context) {
             } else null
             if (downtime!=null) lastReconnectAt=at
             event("lifecycle", JSONObject().put("state",state).put("uptime_ms",at).put("reconnect_ms",downtime)
-            .put("retry_category",category).put("retry_delay_ms",retryMs).put("pending_calls",pendingCalls)) }
+            .put("interactive",context.getSystemService(android.os.PowerManager::class.java)?.isInteractive)
+            .put("elapsed_ms",SystemClock.elapsedRealtime()).put("retry_category",category).put("retry_delay_ms",retryMs).put("pending_calls",pendingCalls)) }
     }
     private var turnResult: String? = null
     private var workFailure: String? = null
@@ -520,8 +541,6 @@ internal class Evaluation(private val context: Context) {
         return token
     }
 
-    private var verifiedAfterFailure=false
-    private var failedAction=false
     private var lastAction=0L
     private var busyMs=0L
     private var gapMs=0L
@@ -573,7 +592,8 @@ internal class Evaluation(private val context: Context) {
     fun complete(token: Long, result: String, at: Long = SystemClock.uptimeMillis()) = log {
         if (token==0L || token!=turn) return@log
         turnResult = result
-        event("turn_result",JSONObject().put("status",result))
+        event("turn_result",JSONObject().put("status",result).put("work_active",workActive)
+            .put("pending_calls",pendingCalls).put("turn_ms",at-turnStart).put("flow_id",flow))
         if (!workActive && pendingCalls == 0) end(workFailure ?: result,at)
     }
 
@@ -614,6 +634,7 @@ internal class Evaluation(private val context: Context) {
     val completed = MutableStateFlow(0L)
     private fun end(reason: String, at: Long = SystemClock.uptimeMillis()) {
         val data = JSONObject().put("outcome",reason).put("turn",turn)
+            .put("local_reason",workFailure).put("turn_reason",turnResult)
         if (turn != 0L) {
             val initialWait = ((firstCall.takeIf { it > 0 } ?: at) - turnStart).coerceAtLeast(0)
             if (initialWait >= 5000) event("wait_gap",JSONObject().put("duration_ms",initialWait).put("phase","first_command"))
@@ -632,9 +653,7 @@ internal class Evaluation(private val context: Context) {
         hintCount=0
         runAfterHint=0
         if (lastAction>0L && turn!=0L) data.put("last_action_ms",lastAction-turnStart)
-        if (verifiedAfterFailure) data.put("recovery","verified_action_after_failure")
-        verifiedAfterFailure=false
-        failedAction=false
+        if (reason=="RECOVERED") data.put("recovery","verified_action_after_failure")
         lastAction=0L
         firstReply=0L
         lastReply=0L
@@ -693,8 +712,6 @@ internal class Evaluation(private val context: Context) {
             if (previousHint && e.command=="phone.run") runAfterHint++
             previousHint=e.optimization["plan_hint"]=="true"
             if (previousHint) hintCount++
-            if (failedAction && e.ok && e.goalVerified) verifiedAfterFailure=true
-            if (!e.ok) failedAction=true
         }
         val reason = when {
             e.ok -> "ok"
@@ -721,6 +738,8 @@ internal class Evaluation(private val context: Context) {
             .put("duration_ms",e.durationMs).put("queue_ms",e.queueMs).put("read_ms",e.readMs)
             .put("reads",e.screenReads).put("settle_ms",e.settleMs).put("vision_ms",e.visionMs)
             .put("image_ms",e.imageMs).put("upload_ms",e.uploadMs).put("captures",e.captures)
+            .put("stale_before_input",!e.ok && e.optimization["input_attempted"]=="false" &&
+                (reason=="stale" || e.optimization.containsKey("stale_reason")))
             .put("image_bytes",e.imageBytes).put("encodes",e.encodes).put("result",reason)
             .put("optimization",JSONObject(e.optimization))
             .put("unattributed_lower_bound_ms",(e.durationMs-e.queueMs-e.readMs-e.settleMs-e.imageMs-e.uploadMs-
@@ -741,8 +760,9 @@ internal class Evaluation(private val context: Context) {
                 "SELECT 1 FROM jobs WHERE id=?",arrayOf(ownerJob.toString())).use { it.moveToFirst() }) return
         if (!data.has("turn")) data.put("turn",turn)
         data.put("disabled",org.json.JSONArray(excluded.sorted())).put("strategy",strategy().name).put("automatic",automatic.value).put("offset_ms",SystemClock.uptimeMillis()-start).put("version",version)
-        if (kind=="start" || kind=="stop" || kind=="summary") {
+        if (kind=="start" || kind=="stop" || kind=="summary" || kind=="begin" || kind=="end") {
             val battery = context.getSystemService(android.os.BatteryManager::class.java)
+            data.put("heap_used",Runtime.getRuntime().run { totalMemory()-freeMemory() })
             data.put("battery_pct",battery?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY))
             if (android.os.Build.VERSION.SDK_INT >= 29)
                 data.put("thermal",context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus)

@@ -60,3 +60,30 @@
 在项目根目录运行 `node tools/SessionMetrics.cjs 导出记录.jsonl`，多个文件按参数顺序分别输出。保留重试，不将未标注任务当作业务成功。未结束的批次没有 stop 事件时，丢失计数只能反映已知部分。完整 JSONL 可能含私人信息，请仅本地保管。
 
 设备对照测试使用 `-e rounds 3 -e class gg.ogzkl.musehand.AdaptiveDeviceTest,gg.ogzkl.musehand.EvaluationDeviceTest`。旧场景测试额外支持 `-e prep BASELINE` 或 `-e prep AUTO`。同一对照中应固定设备、应用版本、联网条件、初始页面、任务和授权配置，分别报告有效场景、重试、无法执行和人工接管。
+
+## 本地配对评估与记录口径
+
+使用同一构建、设备、账户、初始页面和网络条件，交替执行 BASELINE、SHADOW、L1、L2、AUTO。每轮恢复相同起点，保持用户需求逐字一致，手动核对最终结果。包含主动滑动的任务另核对次数、方向和顺序。历史会话不补造预测数据。
+
+运行 `node tools/SessionMetrics.cjs baseline.jsonl shadow.jsonl l1.jsonl l2.jsonl auto.jsonl`。首个结果的 pairedAcrossInputs 汇总所有输入。脚本仅在本地按相同需求及出现顺序配对，输出候选模式减去 BASELINE 的耗时、读屏数和请求数。每个候选模式独立使用基线。排除缺少需求、脱敏或可能截断、未结束、迟到、未回传、仍有待处理调用、切换策略和关闭独立能力的会话。含丢失、遗漏或无法归属事件的文件不参与配对。不会自动验证设备、版本或起始页面，勿重复传入同一份导出。
+
+- byMode 下的 prediction 通过同一会话内前一条 command 的 next_prediction_id 与后一条的 prediction_id 关联。命中率只统计可匹配的预测。successOnHit 表示工具返回成功，任务成功另看人工评分。sameToolAfterFailure 仅表示失败后再次调用同一工具。
+- ocr 区分冷启动、预加载识别器、已有识别器和像素结果复用。warmAttempts 表示预热尝试。adviceUnusedUs 是预备耗时减去预览被取用的耗时估计，无法证明具体标签被使用或节省了多少时间。
+- end_decision 记录本地判定、待处理失败、未满足断言、缺少证据和对话完成信号。PARTIAL 的多种原因可重叠。缺少完成证据时保留原有等待上限。
+
+## 页面、截图与网络回归验证
+
+设备详情中的截图传输选项只对稳定模式默认同时内联及上传的请求生效。显式参数、单一路径和只读树的请求保留原行为。默认兼容模式继续等待 VM 响应。自动模式在序列化页面小于 112 KiB 时只内联，否则只上传。该阈值是初始工程选择。对比时固定速度与传输设置，每种设置单独导出。对需要 VM 文件路径的工作流使用兼容模式。
+
+| 范围 | 日志与验证方法 |
+|---|---|
+| 01–05 页面身份和有效期 | PageContractTest 验证同位置控件属性变化，EvidencePredictionTest 验证窗口和遮挡。动态截图点击用目标附近的网格复核，网格不能证明逐像素一致。 |
+| 06–08 后端 | ShizukuBridgeTest 对照窗口、弹窗和通知规则。真机启用 Shizuku 后，用同一页面比较 tree_limit、tree_incomplete 和 tree_json_chars。 |
+| 09–12 精简输出 | 比较 source_nodes、collapsed_nodes、node_limit_drops、byte_limit_drops 和 tree_bytes。合并行并不意味着截断。图像预算预留后写字段空间，最终以协议编码限制为准。 |
+| 13–16 传输 | image_route、upload_bytes、upload_ok、upload_wait_ms、upload_ms。等待时间包含在上传耗时内，不相加。 |
+| 17–22 视觉与后台 | 对比 jpeg_ms、jpeg_us、ocr_digest_ms、ocr_recognize_ms、sampleTotalMs 和 thermalPeak。按后缀区分单位。电量百分比受充电及显示精度影响，不能当作耗电量。 |
+| 23–24 连接 | 接收上限为 128 帧或 8 MiB。network_queue 记录高水位、慢消费和超限。超限断开后重新同步，状态未知的动作不得自动重放。 |
+| 25–28 连续操作 | 核对 phone.run 计划步骤、首次输入、重放抑制、列表唯一数和用户指定滑动次数。 |
+| 29–32 结果评估 | pairedAcrossInputs 的 gate 是离线筛查。存在人工通过转失败的配对时标为 regression。人工评分不足 20 对时标为 insufficient。其余按已评分配对的耗时差 P50、P95 任一为正标为 review_latency，否则为 pass。门槛是初始值，不能替代任务结果复核。 |
+
+小米 2206123SC 离线回归涵盖本地测试页、录制、图像指纹和内存队列，不验证远程模型采纳、真实 VM 网络故障或已授权 Shizuku 服务。真机测试记录保存在本地 build/device32.log。

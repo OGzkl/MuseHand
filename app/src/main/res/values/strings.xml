@@ -189,4 +189,6 @@
     <string name="qr_private">Scan only the code on your own computer. It contains account credentials. Do not share it or take a screenshot.</string>
     <string name="qr_scan">Scan QR code</string>
     <string name="qr_error">Scanner unavailable. Check Google Play services and your connection, or go back and choose USB, Bluetooth or a file.</string>
+    <string name="delivery_title">When a stable read would send two images</string>
+    <string-array name="delivery_modes"><item>Compatible (both)</item><item>Inline only</item><item>VM only</item><item>Automatic by message size</item></string-array>
 </resources>

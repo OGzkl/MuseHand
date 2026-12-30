@@ -1,18 +1,11 @@
 // Copyright 2026 notef
 // SPDX-License-Identifier: Apache-2.0
-
 package gg.ogzkl.musehand.core.command
-
 import gg.ogzkl.musehand.core.link.LinkResult
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/**
- * The end of every action, as the iPhone's `actionResult`: wait for the screen to settle (or an inline [Expectation]
- * to match), then return its texts, `settled`, a reusable `observation_id` and, when known, `screen_changed`.
- * A screen of a blocked app is never read.
- */
 internal class ActionResults(
     private val phone: PhoneActions,
     private val clock: Clock,
@@ -46,7 +39,6 @@ internal class ActionResults(
             "width" to JsonPrimitive(s.width.toInt()), "height" to JsonPrimitive(s.height.toInt()),
             "next" to JsonPrimitive("replan_from_returned_screen"), "repeat_input" to JsonPrimitive(false)))
     }
-
     val feedback = ActionFeedback()
     val hints = PlanHintWindow(clock)
     var messageStart = 0L
@@ -54,9 +46,9 @@ internal class ActionResults(
     val navigation = LocalNavigation(phone)
     val regions = RegionHistory()
     private fun Expectation.accepts(s: ScreenSnapshot) =
-        (pkg==null || pkg==s.packageName) && control?.matches(s)!=false &&
-        (text==null || ScreenText.exactMatches(s.items,listOf(text)).isNotEmpty()) &&
-        (gone==null || ScreenText.exactMatches(s.items,listOf(gone)).isEmpty())
+        s.packageName==phone.activePackage() && (pkg==null || pkg==s.packageName) && control?.matches(s)!=false &&
+        (text==null || ScreenText.exactMatches(s.evidence(s.packageName,phone.windowId()),listOf(text)).isNotEmpty()) &&
+        (gone==null || s.canVerifyGone(phone) && ScreenText.exactMatches(s.items,listOf(gone)).isEmpty())
     var compiled: PreparedExpectation? = null
     var foldCache: ScreenText.FoldCache? = null
     var response = Params(JsonObject(emptyMap()))
@@ -189,18 +181,24 @@ internal class ActionResults(
                 payload.remove("stable_read_reused")
             }
         }
+        if(expect==null && fixedMs==null && error==null && !skipSettle && snap!=null) {
+            val probe=searchProbe(phone,clock,startMs,snap,target,deferPackage,owner,::readable)
+            if(probe!=null) { snap=probe.first; settled=settled && probe.second; payload.remove("stable_read_reused") }
+        }
+        if (expect?.gone != null && (snap == null || !expect.accepts(snap) ||
+            (expect.pkg == null && before?.state != null && before.state.pkg != snap.packageName)))
+            payload["expect_matched"] = JsonPrimitive(false)
         if (expect?.text != null && snap != null && !expect.accepts(snap))
             payload["expect_matched"] = JsonPrimitive(false)
         if (expect?.control!=null && (snap==null || !settled || !expect.accepts(snap)))
             payload["expect_matched"]=JsonPrimitive(false)
         onSettle((clock.nowMs() - settleStart).coerceAtLeast(0))
-
         val selection = onNavigation?.invoke(snap.takeIf { settled })
         val dsl = response.string("format") == "dsl" && snap != null && frames != null && !snap.protectedContent
         val texts = if (!dsl) {
             clearDsl()
             val rows = ScreenItems.collapseRows(snap?.items.orEmpty())
-            ScreenItems.toJson(rows, height = snap?.height ?: 0.0, compact = true, pkg = snap?.packageName, collapsed = true).also {
+            ScreenItems.toJson(rows, height = snap?.height ?: 0.0, compact = true, pkg = snap?.packageName, collapsed = true, diagnostics = phone.diagnostics).also {
                 payload["texts"] = it
                 if (snap != null && (snap.incomplete || it.size < rows.size)) payload["truncated"] = JsonPrimitive(true)
             }
@@ -316,13 +314,15 @@ internal class ActionResults(
                 }
                 val s = readable()
                 lastSnap = s
-                if (s != null && !s.incomplete) {
-                    val prepared = if (expect.control == null) compiled?.check(expect, s.items) { foldCache?.fold(it) ?: ScreenText.fold(it) } else null
+                if (s != null && !s.incomplete && s.packageName == phone.activePackage() &&
+                    (expect.gone == null || s.canVerifyGone(phone))) {
+                    val items = s.evidence(s.packageName, phone.windowId())
+                    val prepared = if (expect.control == null) compiled?.check(expect, items) { foldCache?.fold(it) ?: ScreenText.fold(it) } else null
                     if (prepared == true) return ExpectOutcome(true,s,readAt)
                     if (prepared == null) {
                         val fc = foldCache
-                        val textOk = expect.text == null || (fc?.exactMatches(s.items, listOf(expect.text)) ?: ScreenText.exactMatches(s.items, listOf(expect.text))).isNotEmpty()
-                        val goneOk = expect.gone == null || (fc?.exactMatches(s.items, listOf(expect.gone)) ?: ScreenText.exactMatches(s.items, listOf(expect.gone))).isEmpty()
+                        val textOk = expect.text == null || (fc?.exactMatches(items, listOf(expect.text)) ?: ScreenText.exactMatches(items, listOf(expect.text))).isNotEmpty()
+                        val goneOk = expect.gone == null || (fc?.exactMatches(items, listOf(expect.gone)) ?: ScreenText.exactMatches(items, listOf(expect.gone))).isEmpty()
                         if (textOk && goneOk && expect.control?.matches(s) != false) return ExpectOutcome(true, s, readAt)
                     }
                 }

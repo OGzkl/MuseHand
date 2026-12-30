@@ -7,9 +7,11 @@ function stats(numbers) {
   const p=q=>a[Math.ceil(q*a.length)-1]??null
   return {samples:a.length,p50:p(.5),p90:p(.9),p95:p(.95),max:a.at(-1)??null}
 }
-async function analyze(file) {
+const {review,paired}=require('./PredictionReview.cjs')
+async function analyze(file,all) {
   const jobs=new Map(), seen=new Set(), retries=new Map()
   let duplicateEvents=0, lost=0, omitted=0, unattributed=0
+  const link={failure_rx_idle:[],failure_tx_idle:[],lost:0,asleepRetries:0}
   const reconnected=new Map()
   const reconnect=[], flows=new Set(), waits={first_command:[],next_command:[],after_action:[]}, relations={retry:0,possible_continuation:0,user_reply:0}
   const stream=readline.createInterface({input:fs.createReadStream(file),crlfDelay:Infinity})
@@ -19,10 +21,13 @@ async function analyze(file) {
     const key=e.batch+'/'+e.seq
     if(e.seq!=null && seen.has(key)){ duplicateEvents++; continue }
     seen.add(key)
+    if(e.kind==='network_queue' && ['failure_rx_idle','failure_tx_idle'].includes(e.event)) link[e.event].push(e.lag_ms)
+    if(e.kind==='lifecycle' && e.state==='network_lost') link.lost++
+    if(e.kind==='lifecycle' && e.state==='retrying' && e.interactive===false) link.asleepRetries++
     if(e.kind==='stop') lost+=Number(e.lost)||0
     if(e.omitted) omitted++
     if(e.kind==='lifecycle' && e.state==='retrying'){
-      const category=/^(timeout|dns|transport|closed|auth|registration|handshake|stream_reset|control_ended)$/.test(e.retry_category)?e.retry_category:'other'
+      const category=/^(heartbeat_timeout|peer_reset|broken_pipe|timeout|dns|transport|closed|auth|registration|handshake|stream_reset|control_ended)$/.test(e.retry_category)?e.retry_category:'other'
       retries.set(category,1+(retries.get(category)||0))
     }
     if(e.kind==='lifecycle' && Number.isFinite(e.reconnect_ms)) reconnect.push(e.reconnect_ms)
@@ -37,6 +42,19 @@ async function analyze(file) {
     const id=e.batch+'/'+job
     if(!jobs.has(id)) jobs.set(id,{mode:e.strategy??'legacy',calls:new Set(),results:new Set(),commands:0,ok:0,ms:0,requested:new Map(),adopted:new Map(),diagnostics:new Map(),read:[],late:0})
     const j=jobs.get(id)
+    if(e.kind==='phase'){
+      if(e.phase==='subscription_extended') j.extended=(j.extended??0)+1
+      if(e.phase==='subscription_resumed') j.resumed=(j.resumed??0)+1
+      if(e.phase==='subscription_closed') j.closed=e.turn_ms
+    }
+    if(e.kind==='command' && e.stale_before_input===true) j.rejected=(j.rejected??0)+1
+    if(e.kind==='turn_result' && e.work_active) j.openWork=true
+    if(e.kind==='end_decision') j.missing=e.missing?.length>0
+    if(e.kind==='command' && e.optimization?.search_probe_ms!=null)
+      (j.probes??=[]).push(Number(e.optimization.search_probe_ms))
+    if(e.disabled?.length || e.pending_at_end>0 || e.omitted || e.strategy && e.strategy!==j.mode) j.disabled=true
+    if(['prediction','command','end_decision'].includes(e.kind) || e.kind==='page_state' && e.event==='advice_prepared') (j.predEvents??=[]).push({kind:e.kind,event:e.event,capability:e.capability,ms:e.ms,value:e.value,
+      command:e.command,result:e.result,optimization:e.optimization,reason:e.reason,missing:e.missing,pending:e.pending,unmet:e.unmet})
     if(e.kind==='requirement' && typeof e.content==='string' && e.content.trim() && !e.content.includes('[hidden]'))
       j.task=e.content.trim()
     j.spans??=[]; j.gaps??=[]; j.timing??=new Map(); j.hints??=new Set(); j.runs??=0
@@ -57,6 +75,16 @@ async function analyze(file) {
     if(e.kind==='device_result' && e.sent===true) (j.sent??=new Set()).add(e.call)
     if(e.kind==='lifecycle' && ['cancel_requested','pause_requested','handoff_owner_touch'].includes(e.state)
         && Number.isFinite(e.uptime_ms)) j.stopped ??= e.uptime_ms
+    if(e.kind==='network_queue') {
+      const net=j.net??={lags:[],bytes:[],overflows:0,frames:[]}
+      if(e.event==='overflow') net.overflows++
+      if(e.event==='slow') net.lags.push(e.lag_ms)
+      net.bytes.push(e.queued_bytes)
+      net.frames.push(e.frames)
+    }
+    if(e.kind==='begin') j.battery=e.battery_pct
+    if(e.kind==='end' && j.battery>=0 && e.battery_pct>=0) j.drop=j.battery-e.battery_pct
+    if(Number.isFinite(e.thermal)) j.thermal=Math.max(j.thermal??0,e.thermal)
     if(e.kind==='page_state') {
       const page=j.page??={events:new Map(),metadataReasons:new Map(),sample:[],age:[],lag:[],lockWait:[],changes:0,nodes:0}
       if(e.event==='event_lag') page.lag.push(e.value)
@@ -96,9 +124,14 @@ async function analyze(file) {
     }
     if(e.kind==='device_result' && e.sent!==false) j.results.add(e.call)
     if(e.kind==='command') {
+      if(Number.isFinite(e.reads)) j.readCount=(j.readCount??0)+e.reads
       j.commands++; j.ok+=Number(e.result==='ok'); j.ms+=e.duration_ms||0
       if(e.late) j.late++
       const o=e.optimization??{}
+      if(o.tree_incomplete==='true') j.incomplete=(j.incomplete??0)+1
+      if(o.image_route==='both') j.dual=(j.dual??0)+1
+      if(o.upload_ok==='false') j.uploadFailures=(j.uploadFailures??0)+1
+      if(o.visual_guard==='changed') j.visualRejects=(j.visualRejects??0)+1
       j.outcomes??=new Map()
       j.outcomes.set(e.call,e.result)
       j.id=job
@@ -148,7 +181,7 @@ async function analyze(file) {
       if(o.plan_hint==='true') j.hints.add(e.call)
       if(Number.isFinite(e.at_ms)&&Number.isFinite(e.duration_ms))
         j.spans.push({start:e.at_ms,end:e.at_ms+e.duration_ms,call:e.call,command:e.command})
-      for (const k of ['local_total_ms','local_focus_ms','periodic_events_total','capture_us','scale_us','jpeg_us','snapshot_age_ms','snapshot_effective_ttl_ms','snapshot_base_ttl_ms','snapshot_validation_ms','audit_ms','tree_visited','tree_pruned','tree_remote_ms','tree_decode_ms','tree_json_chars','note_visible_ranks','note_matched_titles','probe_backoff_ms','popup_ms','settle_probe_count','result_read_ms','tab_cells','tab_named','tab_selected','raw_nodes','output_nodes','dispatch_duration_ms','guard_wait_ms','gesture_ms','launch_ms','settle_probe_ms','observation_age_ms','list_retries','unattributed_lower_bound_ms']){
+      for (const k of ['jpeg_ms','upload_wait_ms','upload_bytes','upload_ms','image_ms','vision_ms','image_bytes','ocr_digest_ms','ocr_recognize_ms','tree_bytes','node_limit_drops','byte_limit_drops','source_nodes','collapsed_nodes','local_total_ms','local_focus_ms','periodic_events_total','capture_us','scale_us','jpeg_us','snapshot_age_ms','snapshot_effective_ttl_ms','snapshot_base_ttl_ms','snapshot_validation_ms','audit_ms','tree_visited','tree_pruned','tree_remote_ms','tree_decode_ms','tree_json_chars','note_visible_ranks','note_matched_titles','probe_backoff_ms','popup_ms','settle_probe_count','result_read_ms','tab_cells','tab_named','tab_selected','raw_nodes','output_nodes','dispatch_duration_ms','guard_wait_ms','gesture_ms','launch_ms','settle_probe_ms','observation_age_ms','list_retries','unattributed_lower_bound_ms']){
         const v=Number(o[k]??e[k])
         if(Number.isFinite(v)){if(!j.timing.has(k)) j.timing.set(k,[]);j.timing.get(k).push(v)}
       }
@@ -284,7 +317,21 @@ async function analyze(file) {
       runRequests:tools.run.calls,successfulRuns:sum(j=>j.planSuccess??0),
       verifiedFields:sum(j=>j.verifiedFields??0),mergedStepUpperBound:sum(j=>j.merged??0),
       localOutsideRun:local.filter(c=>c.mode!=='plan').length}
-    byMode[mode]={tools,startup,recovery,continuousSearch,batchExecution,swipeKinds:Object.fromEntries(['requested','exploration','unknown'].map(k=>[k,sum(j=>j.swipeKinds?.[k]??0)])),registrationBytes:{schema:stats(rows.map(j=>j.schemaBytes)),guide:stats(rows.map(j=>j.guideBytes))},
+    const continuity={
+      staleBeforeInput:sum(j=>j.rejected??0),extensions:sum(j=>j.extended??0),resumptions:sum(j=>j.resumed??0),
+      workActiveAtReplyEnd:sum(j=>Number(!!j.openWork)),missingGoals:sum(j=>Number(!!j.missing)),
+      interruptions:sum(j=>Number(['INTERRUPTED','TIMEOUT','LOST','HANDOFF','PAUSE','STOP'].includes(j.outcome))),
+      probeMs:stats(rows.flatMap(j=>j.probes??[])),
+      closeToEndMs:stats(rows.filter(j=>j.total>=j.closed).map(j=>j.total-j.closed)),
+      betweenResultsAndCallsMs:stats(rows.flatMap(j=>j.sequence.slice(1).map((x,i)=>x.at-j.returns?.get(j.sequence[i].call)).filter(ms=>ms>=0)))
+    }
+    byMode[mode]={continuity,prediction:review(rows),
+      resources:{batteryDropPct:stats(rows.map(j=>j.drop)),thermalPeak:stats(rows.map(j=>j.thermal)),
+        queueBytes:stats(rows.flatMap(j=>j.net?.bytes??[])),queueFrames:stats(rows.flatMap(j=>j.net?.frames??[])),
+        slowQueueMs:stats(rows.flatMap(j=>j.net?.lags??[])),overflows:sum(j=>j.net?.overflows??0),
+        sampleTotalMs:sum(j=>(j.page?.sample??[]).reduce((n,v)=>n+v,0)),
+        incomplete:sum(j=>j.incomplete??0),dual:sum(j=>j.dual??0),uploadFailures:sum(j=>j.uploadFailures??0),
+        visualRejects:sum(j=>j.visualRejects??0)},tools,startup,recovery,continuousSearch,batchExecution,swipeKinds:Object.fromEntries(['requested','exploration','unknown'].map(k=>[k,sum(j=>j.swipeKinds?.[k]??0)])),registrationBytes:{schema:stats(rows.map(j=>j.schemaBytes)),guide:stats(rows.map(j=>j.guideBytes))},
       remoteAndNetworkMs:stats(rows.flatMap(j=>j.sequence.slice(1).map((x,i)=>
         x.at-j.returns?.get(j.sequence[i].call)).filter(v=>Number.isFinite(v)&&v>=0))),
       evidence:{observed:stats(rows.map(j=>j.observed)),possibleGaps:stats(rows.map(j=>j.possibleGaps)),
@@ -302,12 +349,15 @@ async function analyze(file) {
       explicitEnd:sum(j=>+!!j.bound),requested:totals('requested'),observed:totals('adopted'),
       ms:Object.fromEntries(['total','first','tail','afterAction','inter','busy','ready','ms'].map(k=>[k==='ms'?'device':k,stats(rows.map(j=>j[k]))]))}
   }
-  return {longWaitMs:Object.fromEntries(Object.entries(waits).map(([k,v])=>[k,stats(v)])),flows:flows.size,relations,reconnectMs:stats(reconnect),duplicateEvents,lost,omitted,unattributed,retries:Object.fromEntries(retries),byMode}
+  if(!lost && !omitted && !unattributed) for(const j of jobs.values()) all.push({task:j.task,mode:j.mode,ended:j.ended,
+    total:j.total,ms:j.ms,readCount:j.readCount,late:j.late,disabled:j.disabled,calls:j.calls,results:j.results,verdict:j.verdict})
+  return {link:{lost:link.lost,asleepRetries:link.asleepRetries,rxIdleMs:stats(link.failure_rx_idle),txIdleMs:stats(link.failure_tx_idle)},longWaitMs:Object.fromEntries(Object.entries(waits).map(([k,v])=>[k,stats(v)])),flows:flows.size,relations,reconnectMs:stats(reconnect),duplicateEvents,lost,omitted,unattributed,retries:Object.fromEntries(retries),byMode}
 }
 async function run(){
   if(process.argv.length<3) throw Error('Supply one or more JSONL exports')
-  const out=[]
-  for(const f of process.argv.slice(2)) out.push(await analyze(f))
+  const out=[],all=[]
+  for(const f of process.argv.slice(2)) out.push(await analyze(f,all))
+  out[0].pairedAcrossInputs=paired(all,stats)
   if(out.length===2){
     // Compare matching strategies only. Task identity and starting screens must be controlled by the operator.
     const diff=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)?b-a:null
@@ -321,6 +371,7 @@ async function run(){
         blockedTaps:diff(before.navigation.blockedTaps,after.navigation.blockedTaps),
         swipes:diff(before.swipes,after.swipes),
         medianMs:Object.fromEntries(Object.keys(after.ms).map(k=>[k,diff(before.ms[k].p50,after.ms[k].p50)])),
+        p95TotalMs:diff(before.ms.total.p95,after.ms.total.p95),
         p90TotalMs:diff(before.ms.total.p90,after.ms.total.p90),
         hitRate:diff(before.perception.hitRate,after.perception.hitRate),
         gradedPassRate:diff(rate(before),rate(after)),

@@ -189,4 +189,6 @@
     <string name="qr_private">自分のパソコンに表示されたコードだけを読み取ってください。認証情報が含まれるため、共有やスクリーンショットは避けてください。</string>
     <string name="qr_scan">QR コードを読み取る</string>
     <string name="qr_error">読み取れませんでした。Google Play 開発者サービスと通信を確認するか、戻って USB・Bluetooth・ファイルを選んでください。</string>
+    <string name="delivery_title">安定モードで画像を二重送信する場合</string>
+    <string-array name="delivery_modes"><item>互換（両方）</item><item>インラインのみ</item><item>VM のみ</item><item>サイズに応じて自動選択</item></string-array>
 </resources>

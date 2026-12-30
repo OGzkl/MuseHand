@@ -64,7 +64,9 @@ class MuseLinkService : Service() {
     private var notificationJob: Job? = null
     private val defaultNetwork = DefaultNetwork()
     private val network = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: Network) { app.evaluation.lifecycle("network_lost") }
         override fun onAvailable(network: Network) {
+            app.evaluation.lifecycle("network_available")
             if (defaultNetwork.available(network.networkHandle)) connection?.networkChanged()
             else connection?.reconnectNow()
         }
@@ -94,7 +96,10 @@ class MuseLinkService : Service() {
             invalidate = { dispatcher.requireResync(); dispatcher.stopAll() },
             onSteer = { app.evaluation.lifecycle("cancel_requested"); dispatcher.steer(); work.stopped(TaskEnd.STOP) },
             prepareListening = { perception.prepareListening(launcherPrewarm) },
-            prepareSending = { perception.prepareSending() })
+            prepareSending = {
+                scope.launch(Dispatchers.IO) { launcherPrewarm.warmApps() }
+                perception.prepareSending()
+            })
         work.onProgress = talk::onProgress
         scope.launch {
             combine(app.status.working,app.status.talk,app.status.link,app.prefs.policy,
@@ -272,7 +277,10 @@ class MuseLinkService : Service() {
             val current = GadgetConnection(
                 record = record,
                 http = OkHttpMuseHttp(),
-                sockets = OkHttpSockets(),
+                sockets = OkHttpSockets { kind,count,bytes,lag ->
+                    if (kind=="overflow") dispatcher.requireResync()
+                    app.evaluation.networkQueue(kind,count,bytes,lag)
+                },
                 appVersion = BuildConfig.VERSION_NAME,
                 audit = bridge.audit,
                 onInvoke = bridge::invoke,

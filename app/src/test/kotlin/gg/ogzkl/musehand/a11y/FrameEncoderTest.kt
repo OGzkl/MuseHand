@@ -50,7 +50,7 @@ class FrameEncoderTest {
         assertTrue(image.bytes.size <= 190000)
     }
 
-    @Test fun stridedFingerprintDetectsLocalChanges() {
+    @Test fun exactFingerprintDetectsLocalChanges() {
         val bmp = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.WHITE)
@@ -58,6 +58,9 @@ class FrameEncoderTest {
         val h1 = NativeVision.fingerprint(bmp, region)
         val h2 = NativeVision.fingerprint(bmp, region)
         assertArrayEquals(h1, h2)
+        bmp.setPixel(17, 19, Color.BLACK)
+        assertFalse(h1.contentEquals(NativeVision.fingerprint(bmp, region)))
+        bmp.setPixel(17, 19, Color.WHITE)
         val paint = Paint().apply { color = Color.BLACK; strokeWidth = 24f }
         canvas.drawRect(300f, 900f, 340f, 940f, paint)
         val h3 = NativeVision.fingerprint(bmp, region)

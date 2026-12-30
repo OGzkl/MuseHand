@@ -27,6 +27,9 @@ internal class StepOutcome {
     private var progressed = false
     private var recovered = false
 
+    val pendingCount get() = pending.size
+    val unmetCount get() = unmet.size
+
     fun reset() {
         pending.clear()
         unmet.clear()

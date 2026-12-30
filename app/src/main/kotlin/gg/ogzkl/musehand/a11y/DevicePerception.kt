@@ -52,7 +52,7 @@ internal class DevicePerception(
         if (!ownerPolicy().paused && !app.status.working.value) {
             launcherPrewarm.warmApps()
             if (!prepVision.constrained()) {
-                if (app.preparationMode() in setOf(PrepMode.L2, PrepMode.AUTO)) prepVision.prepareOcr()
+                if (app.preparationMode() in setOf(PrepMode.L2, PrepMode.AUTO)) preparation.requestWarm()
             }
         }
     }

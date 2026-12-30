@@ -17,6 +17,30 @@ class BatchAdviceTest {
             PlanHintWindow(clock).attach(page,it,OwnerPolicy(),phone)
         }
     }
+    @Test fun searchProbeSkipsReadyAndExplicitSwipes()=runBlocking {
+        val device=object:PhoneActions by p { override val taskAdvice=advice }
+        advice.goal("搜索《星空》",null)
+        var reads=0
+        suspend fun probe(s:ScreenSnapshot)=searchProbe(device,clock,clock.nowMs(),s,null,p.pkg,{OwnerPolicy()}) {
+            reads++
+            page
+        }
+        assertNull(probe(page))
+        val splash=page.copy(visualFallbackSuggested=true)
+        assertEquals(page,probe(splash)?.first)
+        advice.goal("继续滑动三次",null)
+        assertNull(probe(splash))
+        assertEquals(1,reads)
+    }
+    @Test fun mediaPrefixAndStaticHeader() {
+        val plan=suggest("帮我去豆瓣找到电影闻香识女人的介绍放到笔记里").getValue("plan_hint").jsonObject.getValue("plan").jsonPrimitive.content
+        assertEquals("闻香识女人",Json.parseToJsonElement(plan).jsonArray[0].jsonObject.getValue("text").jsonPrimitive.content)
+        val next=bar.copy(description="today")
+        val after=page.copy(items=listOf(next,bar.copy(resourceId="id/feed",top=120.0,bottom=230.0)))
+        assertTrue(SearchRegion.rematch(page,after,1,next))
+        assertFalse(SearchRegion.rematch(page,after.copy(items=listOf(next,bar.copy(resourceId="id/cover"))),1,next))
+        assertFalse(SearchRegion.rematch(page,after.copy(items=listOf(next.copy(left=70.0))),1,next.copy(left=70.0)))
+    }
     @Test fun searchFromGoalOnly() {
         for(title in listOf("死亡诗社","海上钢琴师")) {
             val hint=suggest("帮我去豆瓣找到${title}电影的介绍放到笔记里").getValue("plan_hint").jsonObject

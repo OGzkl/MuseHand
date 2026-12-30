@@ -4,6 +4,7 @@
 package gg.ogzkl.musehand
 
 import gg.ogzkl.musehand.core.command.ActionSpeed
+import gg.ogzkl.musehand.core.command.ImageDelivery
 import gg.ogzkl.musehand.core.muse.SpeechPause
 import gg.ogzkl.musehand.talk.SpeechMode
 
@@ -39,6 +40,15 @@ class AppPrefs(context: Context) {
             ?.takeIf { it.version() == 4 && it.variant() == 2 && it.toString() == saved }
         val id = UUID.randomUUID()
         return id.takeIf { prefs.edit().putString(key, id.toString()).commit() }
+    }
+
+    private val delivery = MutableStateFlow(ImageDelivery.entries.firstOrNull {
+        it.name == prefs.getString("image_delivery",null)
+    } ?: ImageDelivery.COMPAT)
+    val imageDelivery = delivery.asStateFlow()
+    fun setDelivery(mode:ImageDelivery) {
+        delivery.value = mode
+        prefs.edit().putString("image_delivery",mode.name).apply()
     }
 
     private val speedChoice = MutableStateFlow(ActionSpeed.entries.firstOrNull {

@@ -75,6 +75,7 @@ class Screenshotter(private val service: AccessibilityService) {
     private suspend fun process(image: Bitmap, request: ShotRequest, attempts: Int): Screenshot {
         var owned = true
         try {
+            if (request.watchSurface) request.surfaceGrid = NativeVision.grid(image,true)
             if (request.crop != null) {
                 val roi = gg.ogzkl.musehand.core.command.OcrRegion.parse(request.crop, image.width, image.height)
                     ?: return Screenshot.Unavailable("invalid_region")
@@ -236,8 +237,10 @@ internal object FrameEncoder {
                 }
                 val target = annotated ?: scaled
                 out.reset()
-                if (!target.compress(Bitmap.CompressFormat.JPEG, (quality * 100).toInt().coerceIn(1, 100), out))
-                    Screenshot.Unavailable("encode_failed")
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                val encoded = target.compress(Bitmap.CompressFormat.JPEG, (quality * 100).toInt().coerceIn(1, 100), out)
+                request.encodeMs += android.os.SystemClock.elapsedRealtime() - t0
+                if (!encoded) Screenshot.Unavailable("encode_failed")
                 else Screenshot.Jpeg(out.toByteArray(), target.width, target.height)
             }
         } finally {

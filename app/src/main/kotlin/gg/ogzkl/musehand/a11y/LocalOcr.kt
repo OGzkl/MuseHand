@@ -15,7 +15,10 @@ import kotlin.coroutines.resume
 
 /** The async recognizer owns its input until ML Kit finishes, even on cancellation. */
 internal object LocalOcr {
+    private val permits = java.util.concurrent.Semaphore(2)
     private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private var preloaded = false
+    private var lastAttempt: Long? = null
     private var warm: TextRecognizer? = null
     private val close = Runnable { synchronized(this) {
         warm?.close()
@@ -30,11 +33,16 @@ internal object LocalOcr {
 
     /** Initialize lazily in parallel with screenshot acquisition, without feeding dummy images. */
     @Synchronized fun prepare() {
-        if (warm == null) runCatching { release(acquire()) }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (permits.availablePermits() == 0 || warm != null || lastAttempt?.let { now - it in 0..29999L } == true) return
+        lastAttempt = now
+        runCatching { release(acquire()); preloaded = true }
     }
 
-    @Synchronized private fun acquire(): TextRecognizer {
+    @Synchronized private fun acquire(source: (String) -> Unit = {}): TextRecognizer {
         val cached = warm
+        source(if (cached == null) "cold" else if (preloaded) "preloaded" else "recognizer")
+        preloaded = false
         warm = null
         handler.removeCallbacks(close)
         return cached ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
@@ -42,10 +50,23 @@ internal object LocalOcr {
     @Synchronized private fun release(client: TextRecognizer) {
         warm?.close()
         warm = client
+        preloaded = false
         handler.removeCallbacks(close)
         handler.postDelayed(close, 15000L)
     }
     suspend fun read(image: Screenshot.Jpeg, region: gg.ogzkl.musehand.core.command.OcrRegion): List<ScreenItem>? = withContext(Dispatchers.Default) {
+        if (region.left != 0 || region.top != 0 || region.right != image.width || region.bottom != image.height) {
+            val roi = runCatching {
+                @Suppress("DEPRECATION")
+                val decoder = android.graphics.BitmapRegionDecoder.newInstance(image.bytes,0,image.bytes.size,false)
+                    ?: return@runCatching null
+                try {
+                    if (decoder.width != image.width || decoder.height != image.height) return@runCatching null
+                    decoder.decodeRegion(android.graphics.Rect(region.left,region.top,region.right,region.bottom),null)
+                } finally { decoder.recycle() }
+            }.getOrNull()
+            if (roi != null) return@withContext recognize(roi,region,reuse=true)
+        }
         val full = BitmapFactory.decodeByteArray(image.bytes, 0, image.bytes.size) ?: return@withContext null
         if (full.width != image.width || full.height != image.height) {
             full.recycle()
@@ -62,6 +83,7 @@ internal object LocalOcr {
         region: gg.ogzkl.musehand.core.command.OcrRegion,
         takeOwnership: Boolean = false,
         onConsumed: () -> Unit = {},
+        source: (String) -> Unit = {},
     ): List<ScreenItem>? {
         val crop = android.graphics.Bitmap.createBitmap(full, region.left, region.top,
             region.right - region.left, region.bottom - region.top)
@@ -75,15 +97,16 @@ internal object LocalOcr {
         } else {
             crop
         }
-        return recognize(input, region, reuse = true)
+        return recognize(input, region, reuse = true, source = source)
     }
 
     private suspend fun recognize(bitmap: android.graphics.Bitmap,
-        region: gg.ogzkl.musehand.core.command.OcrRegion, reuse: Boolean = false): List<ScreenItem>? {
+        region: gg.ogzkl.musehand.core.command.OcrRegion, reuse: Boolean = false, source: (String) -> Unit = {}): List<ScreenItem>? {
+        if (!permits.tryAcquire()) { bitmap.recycle(); return null }
         return withTimeoutOrNull(6000L) {
             suspendCancellableCoroutine { continuation ->
                 try {
-                    val client = if (reuse) acquire() else TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+                    val client = if (reuse) acquire(source) else TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
                     try {
                         client.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { task ->
                             val lines = if (!task.isSuccessful) null else task.result.textBlocks.asSequence()
@@ -94,6 +117,7 @@ internal object LocalOcr {
                                 }.take(40).toList()
                             if (reuse && task.isSuccessful && continuation.isActive) release(client) else client.close()
                             bitmap.recycle()
+                            permits.release()
                             continuation.resume(lines)
                         }
                     } catch (e: Exception) {
@@ -102,6 +126,7 @@ internal object LocalOcr {
                     }
                 } catch (_: Exception) {
                     bitmap.recycle()
+                    permits.release()
                     continuation.resume(null)
                 }
             }

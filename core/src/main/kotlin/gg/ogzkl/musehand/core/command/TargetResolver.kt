@@ -21,8 +21,9 @@ internal object TargetResolver {
         selectors: List<String>,
         activePackage: String? = snap.packageName,
     ): List<ScreenItem> {
+        val scoped = snap.evidence(activePackage)
         val idSelectors = selectors.filter { it.startsWith("id:") }
-        if (idSelectors.isEmpty()) return ScreenText.exactMatches(snap.items, selectors)
+        if (idSelectors.isEmpty()) return ScreenText.exactMatches(scoped, selectors)
         val textSelectors = selectors.filterNot { it.startsWith("id:") }
         val pkg = activePackage ?: snap.packageName
         val normalizedIds = idSelectors.mapNotNull { raw ->
@@ -35,11 +36,11 @@ internal object TargetResolver {
                 else -> body
             }
         }.toSet()
-        val idHits = if (normalizedIds.isEmpty()) emptyList() else snap.items.filter { item ->
+        val idHits = if (normalizedIds.isEmpty()) emptyList() else scoped.filter { item ->
             !item.password && item.enabled && item.resourceId != null &&
                 (pkg == null || item.app == pkg) && item.resourceId in normalizedIds
         }
-        val textHits = if (textSelectors.isEmpty()) emptyList() else ScreenText.exactMatches(snap.items, textSelectors)
+        val textHits = if (textSelectors.isEmpty()) emptyList() else ScreenText.exactMatches(scoped, textSelectors)
         if (idHits.isEmpty()) return textHits
         if (textHits.isEmpty()) return idHits
         val seen = HashSet<Int>(idHits.size + textHits.size)
@@ -56,6 +57,7 @@ internal object TargetResolver {
         windowId: Int,
     ): Result {
         val matches = matchSelectors(snap, labels, activePackage)
+            .filter { it.windowId == null || it.windowId == windowId }
             .distinctBy { it.centerX.toInt() to it.centerY.toInt() }
         if (matches.isEmpty()) return Result.Missing
         if (matches.size > 1) return Result.Ambiguous(matches)
@@ -71,6 +73,7 @@ internal object TargetResolver {
         windowId: Int,
         allowPassword: Boolean = false,
     ): Boolean {
+        if (snap.activeWindow != null && snap.activeWindow != windowId) return false
         if (!allowPassword && target.password) return false
         if (!target.enabled) return false
         if (activePackage != null && activePackage != snap.packageName) return false

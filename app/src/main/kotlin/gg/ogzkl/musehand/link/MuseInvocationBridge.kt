@@ -22,7 +22,10 @@ internal class MuseInvocationBridge(
         val opId = (params["operation_id"] as? JsonPrimitive)?.content
         val invocationScope = scope
         val delivery: (Boolean) -> Unit = { sent ->
-            if (!sent && opId != null) dispatcher.markReplyLost(invocationScope, opId)
+            if (!sent && opId != null) {
+                dispatcher.markReplyLost(invocationScope,opId)
+                dispatcher.requireResync()
+            }
         }
         if (evalDone is gg.ogzkl.musehand.core.link.InvocationContext) evalDone.beforeReply(delivery)
         else { reply, sent ->

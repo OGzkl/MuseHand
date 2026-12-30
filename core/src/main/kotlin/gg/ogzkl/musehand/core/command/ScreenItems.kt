@@ -59,7 +59,12 @@ data class ScreenSnapshot(
     val incomplete: Boolean = false,
     val visualFallbackSuggested: Boolean = false,
     val visualRegion: String? = null,
-)
+    val activeWindow: Int? = null,
+) {
+    internal val identity by lazy { PageIdentity(this) }
+    internal val index by lazy { AdviceIndex(this) }
+    fun advicePrepUs() = index.costUs.takeIf { index.prepared }
+}
 
 /** Turns the reader's raw nodes into the `texts` Muse gets: the iPhone's `{text, x, y, w, h}` shape and order. */
 object ScreenItems {
@@ -96,13 +101,15 @@ object ScreenItems {
         compact: Boolean = false,
         pkg: String? = null,
         collapsed: Boolean = false,
+        diagnostics: InputDiagnostics? = null,
     ): JsonArray {
         val source = if (compact && !collapsed) collapseRows(items) else items
         val ranked = source.indices.sortedBy { i ->
             val item = source[i]
             when {
-                item.focused || item.editable -> 0
-                !prefer.isNullOrBlank() && item.text.contains(prefer, ignoreCase = true) -> 1
+                item.focused -> 0
+                item.editable -> 1
+                !prefer.isNullOrBlank() && item.text.contains(prefer, ignoreCase = true) -> 0
                 item.clickable && item.centerY >= height * .75 -> 2
                 item.clickable || item.scrollable -> 3
                 else -> 4
@@ -119,6 +126,12 @@ object ScreenItems {
                 kept++
                 budget -= cost
             }
+        }
+        diagnostics?.apply {
+            mark("source_nodes", source.size)
+            mark("node_limit_drops", (source.size-MAX_ITEMS).coerceAtLeast(0))
+            mark("byte_limit_drops", minOf(source.size,MAX_ITEMS)-kept)
+            mark("tree_bytes",160*1024-budget)
         }
         val list = ArrayList<JsonObject>(kept)
         for (obj in output) if (obj != null) list.add(obj)

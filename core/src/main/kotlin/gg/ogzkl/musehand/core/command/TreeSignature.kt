@@ -24,10 +24,16 @@ object TreeSignature {
         return if (volatileStandalone.matches(trimmed)) "<#>" else text
     }
 
+    // Contents and folded structure have distinct uses. Never use a digest as a control identity.
+    fun of(snapshot: ScreenSnapshot) = combine(content(snapshot), snapshot)
+    fun structural(snapshot: ScreenSnapshot) = combine(layout(snapshot), snapshot)
+    private fun combine(base:Int, s:ScreenSnapshot):Int =
+        31 * (31 * base + s.identity.interaction.hashCode()) + s.identity.safety.hashCode()
+
     private fun boolHash(b: Boolean): Int = if (b) 1231 else 1237
 
     /** Zero-allocation rolling hash matching `List.hashCode()` bit-for-bit. */
-    fun of(snapshot: ScreenSnapshot): Int {
+    internal fun content(snapshot: ScreenSnapshot): Int {
         var outer = 1
         for (it in snapshot.items) {
             var h = 1
@@ -45,7 +51,7 @@ object TreeSignature {
     }
 
     /** Layout + static semantics signature resilient to ticking clocks, video timers and progress counters. */
-    fun structural(snapshot: ScreenSnapshot): Int {
+    internal fun layout(snapshot: ScreenSnapshot): Int {
         var outer = 1
         for (it in snapshot.items) {
             var h = 1

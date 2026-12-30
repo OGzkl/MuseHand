@@ -58,9 +58,17 @@ class TalkController(
     private val turns = AtomicInteger(0)
     private var turn: Job? = null
 
+    private fun pendingWork(id:Int):Boolean {
+        val app=context.museHand
+        return turns.get()==id && status.working.value && !app.prefs.policy.value.paused &&
+            !app.journal.awaiting() && app.journal.missing().isNotEmpty()
+    }
+
     private fun milestone(id: Int, token: Long, phase: String) {
         if (turns.get() != id) return
         val app = context.museHand
+        if (phase == "subscription_extended") app.journal.listening=true
+        if (phase == "subscription_closed") app.journal.listening=false
         if (phase == "quiet_window") app.status.quietTurn.value = true
         if (phase == "bound_complete") app.status.turnComplete.value = true
         app.evaluation.milestone(token, phase)
@@ -114,7 +122,7 @@ class TalkController(
                 val result = awaitTurn { VoiceTurn(live, {}, reply@{ answer ->
                     if (turns.get() != id) return@reply
                     receive(id,evaluation,answer)
-                }, milestone = { milestone(id, evaluation, it) }, onAccepted = accepted@{
+                }, keepListening = { pendingWork(id) }, milestone = { milestone(id, evaluation, it) }, onAccepted = accepted@{
                     if (turns.get() != id) return@accepted
                     accepted = true
                     phase(id, TalkPhase.THINKING)
@@ -166,6 +174,7 @@ class TalkController(
 
     private fun launchTurn(id: Int, block: suspend () -> Unit) {
         narration.start(id)
+        context.museHand.journal.listening=false
         status.quietTurn.value = false
         status.turnComplete.value = false
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { block() }
@@ -176,6 +185,7 @@ class TalkController(
                 if (turn === job) {
                     if (it == null) narration.finish(id) else narration.discard(id)
                     turns.compareAndSet(id,id+1)
+                    context.museHand.journal.listening=false
                     turn = null
                     status.talk.value = TalkPhase.IDLE
                     status.textInFlight.value = false
@@ -316,7 +326,7 @@ class TalkController(
         var result = "INTERRUPTED"
         val outcome = try { awaitTurn { VoiceTurn(
             session = live,
-            milestone = { milestone(id, evaluation, it) },
+            keepListening = { pendingWork(id) }, milestone = { milestone(id, evaluation, it) },
             onHeard = heard@{ heard ->
                 if (!valid()) return@heard
                 if (valid()) app.evaluation.utterance(evaluation,heard,false)

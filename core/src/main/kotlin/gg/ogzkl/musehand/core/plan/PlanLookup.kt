@@ -58,6 +58,6 @@ internal suspend fun pollPlan(phone:PhoneActions, clock:Clock, tuning:PlanExecut
                 ActionSpeed.BALANCED -> minOf(tuning.pollMs, 100L)
                 ActionSpeed.FAST -> minOf(tuning.pollMs, 75L)
             }
-            phone.awaitChange(clock, priorEvent, minOf(preparation?.interval(interval) ?: interval, (until - clock.nowMs()).coerceAtLeast(1)))
+            phone.awaitChange(clock, priorEvent, minOf(preparation?.interval(interval,snap?.items?.size ?: 0,samples) ?: interval, (until - clock.nowMs()).coerceAtLeast(1)))
         }
     }

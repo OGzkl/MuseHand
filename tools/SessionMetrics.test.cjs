@@ -28,6 +28,9 @@ test('time union, missing reports, requested swipes and plan visibility',t=>{
     {kind:'lifecycle',state:'connected',reconnect_ms:123,job:0},
     {kind:'requirement',at_ms:0,since_reconnect_ms:4000},
     {kind:'phase',phase:'ack',turn_ms:40},
+    {kind:'phase',phase:'subscription_extended',turn_ms:320},
+    {kind:'phase',phase:'subscription_resumed',turn_ms:500},
+    {kind:'phase',phase:'subscription_closed',turn_ms:960},
     {kind:'interaction',widget:true},
     {kind:'option_draft'},
     {kind:'collection_progress',unique:23,target:50,uncertain:true},
@@ -44,6 +47,10 @@ test('time union, missing reports, requested swipes and plan visibility',t=>{
   fs.writeFileSync(file,events.map((e,i)=>JSON.stringify({seq:i,batch:1,job:2,strategy:'AUTO',...e})).join('\n'))
   const [report,again]=JSON.parse(execFileSync(process.execPath,[path.join(__dirname,'SessionMetrics.cjs'),file,file]))
   const x=report.byMode.AUTO
+  assert.equal(x.continuity.extensions,1)
+  assert.equal(x.continuity.resumptions,1)
+  assert.equal(x.continuity.closeToEndMs.p95,40)
+  assert.equal(x.continuity.betweenResultsAndCallsMs.p50,199)
   assert.equal(report.longWaitMs.first_command.p50,5200)
   assert.equal(report.flows,1)
   assert.equal(report.relations.retry,1)
@@ -87,4 +94,40 @@ test('time union, missing reports, requested swipes and plan visibility',t=>{
   assert.equal(report.retries.transport,1)
   assert.equal(again.byMode.AUTO.changeFromFirst.medianMs.busy,0)
   assert.equal(again.byMode.AUTO.changeFromFirst.gradedPassRate,null)
+})
+
+test('separate prediction from outcome and pair only identical completed tasks',()=>{
+  const {review,paired}=require('./PredictionReview.cjs')
+  const result=review([{predEvents:[
+    {kind:'command',optimization:{next_prediction_id:'a',next_command:'phone.tap'}},
+    {kind:'command',command:'phone.tap',result:'failed',optimization:{prediction_id:'a',prediction_result:'prediction_hit',
+      next_prediction_id:'b',next_command:'phone.screen',ocr_source:'pixels'}}]}])
+  assert.equal(result.failureOnHit,1)
+  assert.equal(result.unmatched,1)
+  assert.equal(result.ocr.pixels,1)
+  const job={task:'same',ended:true,total:30,ms:10,calls:new Set(),mode:'BASELINE'}
+  const comparison=paired([job,{...job,mode:'AUTO',total:20},{...job,task:'other',mode:'AUTO'}],x=>x)
+  assert.deepEqual(comparison.AUTO.totalDeltaMs,[-10])
+  assert.deepEqual(comparison.SHADOW.totalDeltaMs,[])
+  const masked={...job,task:'[private]'}
+  assert.deepEqual(paired([masked,{...masked,mode:'AUTO'}],x=>x).AUTO.totalDeltaMs,[])
+})
+
+test('paired guard rejects regressions and flags long tail even with flat median',()=>{
+  const {paired}=require('./PredictionReview.cjs')
+  const stats=xs=>{
+    const times=[...xs].sort((x,y)=>x-y)
+    return {p50:times[9],p95:times[18]}
+  }
+  const job={task:'case',ended:true,total:100,ms:30,calls:new Set(),mode:'BASELINE',verdict:1}
+  const baseline=Array(20).fill(job)
+  const after=baseline.map(x=>({...x,mode:'AUTO'}))
+  const check=()=>paired([...baseline,...after],stats).AUTO.gate
+  assert.equal(check(),'pass')
+  after[0].total=after[1].total=200
+  assert.equal(check(),'review_latency')
+  after[0].verdict=-1
+  assert.equal(check(),'regression')
+  after[0].disabled=true
+  assert.equal(check(),'insufficient')
 })

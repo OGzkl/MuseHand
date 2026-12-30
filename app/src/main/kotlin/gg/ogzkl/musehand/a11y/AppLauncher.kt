@@ -26,7 +26,7 @@ class AppLauncher(private val context: Context) {
         else -> "discovery_only"
     }
 
-    fun apps(): List<LauncherApp> {
+    fun apps(): List<LauncherApp> = synchronized(appCacheLock) {
         val now = android.os.SystemClock.uptimeMillis()
         cachedApps?.takeIf { now - cachedAppsAt in 0..APPS_CACHE_TTL_MS }?.let { return it }
         val pm = context.packageManager
@@ -38,7 +38,7 @@ class AppLauncher(private val context: Context) {
         cachedApps = fresh
         cachedAppsAt = now
         if (prev != null && prev != fresh) invalidateHomeCache()
-        return fresh
+        fresh
     }
 
     fun warmApps() {
@@ -138,6 +138,7 @@ class AppLauncher(private val context: Context) {
     companion object {
         private const val APPS_CACHE_TTL_MS = 30_000L
         private const val HOME_CACHE_TTL_MS = 60_000L
+        private val appCacheLock = Any()
         @Volatile private var cachedApps: List<LauncherApp>? = null
         @Volatile private var cachedAppsAt: Long = 0L
         @Volatile private var cachedHome: Set<String>? = null

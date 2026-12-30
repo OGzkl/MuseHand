@@ -256,6 +256,17 @@ fun DetailsScreen(setup: SetupState, onBack: () -> Unit, onPair: () -> Unit, onS
                         ActionSpeed.BALANCED -> R.string.speed_default_hint
                         ActionSpeed.FAST -> R.string.speed_fast_hint
                     }), style = MuseType.note)
+                    val delivery by app.prefs.imageDelivery.collectAsState()
+                    Text(stringResource(R.string.delivery_title), style = MuseType.note)
+                    val choices = androidx.compose.ui.res.stringArrayResource(R.array.delivery_modes)
+                    gg.ogzkl.musehand.core.command.ImageDelivery.entries.forEach { option ->
+                        Row(Modifier.fillMaxWidth().selectable(delivery == option, role = Role.RadioButton) {
+                            app.prefs.setDelivery(option)
+                        }.padding(vertical = Space.s), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = delivery == option,onClick = null)
+                            Text(choices[option.ordinal])
+                        }
+                    }
                     val speechPause by app.prefs.speechPause.collectAsState()
                     Text(stringResource(R.string.speech_pause_title), style = MuseType.note)
                     ActionGroup(3) { item ->

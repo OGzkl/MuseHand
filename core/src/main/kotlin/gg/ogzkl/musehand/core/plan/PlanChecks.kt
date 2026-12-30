@@ -86,7 +86,9 @@ internal class PlanChecks(
                     else SemanticPage(snap,observation.windowAfter)
                 kind = page.kind.name
                 diagnostics?.mark("semantic_page",page.kind.name)
-                val appMatches = launched == null || launched == snap.packageName && launched == phone.activePackage() && observation.windowAfter == phone.windowId()
+                val appMatches = snap.packageName == phone.activePackage() && observation.windowAfter == phone.windowId() &&
+                    (launched == null || launched == snap.packageName) &&
+                    (snap.activeWindow == null || snap.activeWindow == observation.windowAfter)
                 val agrees = !panelRequired || phone.trustedDestination(panel!!, snap.packageName ?: "") && (snap.packageName != "com.android.settings" ||
                     page.identifies(panel) || page.kind !in setOf(SemanticPage.Kind.SOUND, SemanticPage.Kind.DISPLAY))
                 val strict = appMatches && agrees && changed && exact(snap) && (!panelRequired || fresh)
@@ -160,7 +162,7 @@ internal class PlanChecks(
                     snap.items.none { it.dialogPart != null || it.isActiveInput() || ScreenSafety.yellowAction(it) != null }) {
                     roiAttempted = true
                     val request = VisionRequest(true,region,false,false,emptyList(),Point(snap.width,snap.height),
-                        "plan/${snap.packageName}/${observation.windowAfter}/${observation.rotationAfter}")
+                        "plan/${snap.packageName}/${observation.windowAfter}/${observation.rotationAfter}/${diagnostics?.inputGeneration}")
                     diagnostics?.mark("plan_ocr_attempt",true)
                     val shot = kotlinx.coroutines.withTimeoutOrNull(minOf(1000L, limit - (now - start))) {
                         phone.screenshot(ShotRequest(.78,0,request) {
@@ -168,6 +170,7 @@ internal class PlanChecks(
                         })
                     }
                     guard()
+                    request.recordOcr(diagnostics)
                     val lines = request.lines.orEmpty()
                     if (ScreenSafety.risky(lines)) throw HumanRequired("visual_risk")
                     if (shot is Screenshot.Local && observation.isReusable(phone,clock.nowMs(),1500)) {
@@ -185,7 +188,7 @@ internal class PlanChecks(
             if (left <= 0) break
             if (reuse != null) continue
             val cost = observation?.readMs ?: 0
-            val gap = maxOf(prep?.interval(interval) ?: interval, (cost / 2).coerceAtMost(300))
+            val gap = maxOf(prep?.interval(interval, observation?.snap?.items?.size ?: 0, samples) ?: interval, (cost / 2).coerceAtMost(300))
             val backoff = if (adaptive) maxOf(gap, (scans * 100L).coerceAtMost(600L)) else gap
             val beforeWait = clock.nowMs()
             phone.awaitChange(clock, seen, minOf(left,backoff))

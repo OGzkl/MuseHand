@@ -77,26 +77,32 @@ internal class NativeVision(private val context: Context) {
         if (!valid()) return "screen_changed"
         v.reduced = constrained()
         if (v.inspect) {
-            v.grid = grid(image, highDetail = v.highDetail && !v.reduced)
+            v.grid = grid(image, highDetail = v.highDetail && (!v.reduced || v.scope=="local_check"))
             if (!v.reduced && v.targets.isNotEmpty()) v.icons = model().candidates(image, v)
         }
         if (v.ocr) {
             val region = OcrRegion.parse(v.region, image.width, image.height) ?: return "invalid_ocr_region"
             if (v.reduced && (region.right - region.left).toLong() * (region.bottom - region.top) > 480000)
                 return "power_or_memory_limit"
-            val digest = fingerprint(image, region)
-            val hit = recent?.takeIf { it.scope == v.scope && it.region == region &&
+            val cacheable = !v.reduced && v.scope.isNotBlank()
+            val hashStart = SystemClock.elapsedRealtime()
+            val digest = if (cacheable) fingerprint(image, region) else null
+            v.digestMs = SystemClock.elapsedRealtime()-hashStart
+            val hit = recent?.takeIf { digest != null && it.scope == v.scope && it.region == region &&
                 start - it.time in 0..3000 && digest.contentEquals(it.hash) }
             if (!valid()) return "screen_changed"
             v.reused = hit != null
-            val lines = hit?.lines ?: LocalOcr.native(image, region, takeOwnership = takeOwnership && !v.encode, onConsumed = onConsumed)
+            if (hit != null) v.ocrSource = "pixels"
+            val recognizeStart = SystemClock.elapsedRealtime()
+            val lines = hit?.lines ?: LocalOcr.native(image, region, source = { v.ocrSource = it }, takeOwnership = takeOwnership && !v.encode, onConsumed = onConsumed)
             if (!valid()) return "screen_changed"
+            v.recognizeMs = SystemClock.elapsedRealtime()-recognizeStart
             if (lines != null && ScreenSafety.risky(lines)) {
                 recent = null
                 return "protected_content"
             }
             v.lines = lines
-            if (hit == null && !v.reduced && lines != null) {
+            if (hit == null && digest != null && lines != null) {
                 recent = Cached(v.scope, region, digest, lines, SystemClock.elapsedRealtime())
                 handler.removeCallbacks(purge)
                 handler.postDelayed(purge, 3000)
@@ -107,7 +113,6 @@ internal class NativeVision(private val context: Context) {
     }
 
     companion object {
-        private const val SAMPLE_COLS = 96
         private const val THERMAL_FORECAST_SEC = 10
         private const val THERMAL_HEADROOM_THRESHOLD = 0.80f
         private val instances = Collections.synchronizedMap(WeakHashMap<NativeVision, Unit>())
@@ -116,33 +121,24 @@ internal class NativeVision(private val context: Context) {
             val snapshot = synchronized(instances) { instances.keys.toList() }
             snapshot.forEach { it.trimMemory() }
         }
-        private const val SAMPLE_ROWS = 144
-
-        /** Fast strided-grid SHA-256 fingerprint (~55 KB vs 10 MB full-frame scan; exact 1:1 on small regions). */
+        /** Exact ROI digest, bounded scratch space even for full frames. */
         fun fingerprint(image: Bitmap, region: OcrRegion): ByteArray {
             val sha = MessageDigest.getInstance("SHA-256")
             val width = region.right - region.left
             val height = region.bottom - region.top
-            val stepX = maxOf(1, width / SAMPLE_COLS)
-            val stepY = maxOf(1, height / SAMPLE_ROWS)
-            val rowBuf = IntArray(width)
-            val cols = (width + stepX - 1) / stepX
-            val bytes = ByteBuffer.allocate(maxOf(16, cols * 4)).order(ByteOrder.nativeOrder())
+            val rows = minOf(height, maxOf(1, 32768 / width))
+            val buffer = IntArray(width * rows)
+            val bytes = ByteBuffer.allocate(maxOf(16,buffer.size * 4)).order(ByteOrder.nativeOrder())
             bytes.putInt(region.left).putInt(region.top).putInt(width).putInt(height)
-            sha.update(bytes.array(), 0, 16)
+            sha.update(bytes.array(),0,16)
             bytes.clear()
             val ints = bytes.asIntBuffer()
-            for (y in region.top until region.bottom step stepY) {
-                image.getPixels(rowBuf, 0, width, region.left, y, width, 1)
+            for (y in region.top until region.bottom step rows) {
+                val n = minOf(rows, region.bottom - y)
+                image.getPixels(buffer,0,width,region.left,y,width,n)
                 ints.clear()
-                var x = 0
-                var written = 0
-                while (x < width) {
-                    ints.put(rowBuf[x])
-                    x += stepX
-                    written++
-                }
-                sha.update(bytes.array(), 0, written * 4)
+                ints.put(buffer,0,width*n)
+                sha.update(bytes.array(),0,width*n*4)
             }
             return sha.digest()
         }

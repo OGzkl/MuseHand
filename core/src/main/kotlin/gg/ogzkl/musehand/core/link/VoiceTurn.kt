@@ -31,6 +31,7 @@ class VoiceTurn(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     private val newRequestId: () -> String = { "musehand-" + UUID.randomUUID() },
     private val onAccepted: () -> Unit = {},
+    private val keepListening: () -> Boolean = { false },
     private val milestone: (String) -> Unit = {},
 ) {
     sealed class Outcome {
@@ -153,17 +154,24 @@ class VoiceTurn(
     private suspend fun exchange(chat: UUID, body: ByteArray, preopened: Preopened? = null): Outcome {
         require(chat.version() == 4 && chat.variant() == 2)
         subscribed = true
+        milestone("subscription_start")
         var subscription = preopened?.takeIf { it.session === session && it.chat == chat && it.isOpen }?.let { pre ->
             if (pre.attach { frame -> handleStreamFrame(frame, chat, pre.status) }) {
                 milestone("preopen_hit")
                 Subscription(pre.id, pre.status)
             } else null
-        } ?: subscribe(chat) ?: return Outcome.Failed(Failure.SUBSCRIBE)
+        } ?: subscribe(chat) ?: run {
+            milestone("subscription_failed")
+            return Outcome.Failed(Failure.SUBSCRIBE)
+        }
         try {
             val status = withTimeoutOrNull(ACK_TIMEOUT_MS) { subscription.status.await() } ?: 0
             val fresh = status == 404
             if (!fresh && !subscribed) return Outcome.Failed(Failure.SUBSCRIBE, status)
             if (!fresh && status !in 200..299) return Outcome.Failed(Failure.SUBSCRIBE, status)
+            milestone(if(fresh) "subscription_new_chat" else "subscription_ready")
+            val startInvocations = session.invocations.started.get()
+            var seenCompleted = session.invocations.completed.get()
             val reply = session.request("POST", "/chat/stream", body, headers = headers("application/json"), timeoutMs = ACK_TIMEOUT_MS)
                 ?: return Outcome.Failed(Failure.NO_ANSWER)
             val ack = MuseChatAck.parse(reply.body, chat)
@@ -176,6 +184,7 @@ class VoiceTurn(
                 subscription = subscribe(chat) ?: return Outcome.Failed(Failure.SUBSCRIBE)
                 val reopened = withTimeoutOrNull(ACK_TIMEOUT_MS) { subscription.status.await() } ?: 0
                 if (reopened !in 200..299) return Outcome.Failed(Failure.SUBSCRIBE, reopened)
+                milestone("subscription_ready")
             }
             synchronized(this) {
                 val early = turn.acknowledged(ack)
@@ -183,8 +192,7 @@ class VoiceTurn(
                 early.forEach(::reply)
             }
             val began = nowMs()
-            val startInvocations = session.invocations.started.get()
-            var seenCompleted = session.invocations.completed.get()
+            var holding=false
             var lastBusy:Long?=null
             coroutineScope {
                 val watcher = launch {
@@ -197,7 +205,9 @@ class VoiceTurn(
                         val busy=session.activeInvocations.get()!=0
                         val curCompleted=session.invocations.completed.get()
                         val hadInvocations=session.invocations.started.get()>startInvocations || busy
-                        if (last!=null && (busy || curCompleted>seenCompleted)) {
+                        if (busy || curCompleted>seenCompleted) {
+                            if(holding) milestone("subscription_resumed")
+                            holding=false
                             lastBusy=now
                             seenCompleted=curCompleted
                         }
@@ -210,8 +220,15 @@ class VoiceTurn(
                             else minOf(REPLY_TIMEOUT_MS-(now-last), settleWindow-(now-maxOf(last,lastBusy ?: last)))
                         // A complete message is not necessarily the last message of the turn.
                         if (last!=null && turn.complete && !busy) break
-                        if (remaining<=0) break
-                        withTimeoutOrNull(minOf(POLL_MS, remaining)) { wake.receive() }
+                        if (remaining<=0) {
+                            if(last==null || now-last>=REPLY_TIMEOUT_MS || now-began>=REPLY_TIMEOUT_MS ||
+                                !hadInvocations || !keepListening() || (!busy && now-(lastBusy ?: last)>=PENDING_GOAL_MS)) break
+                            if(!busy && !holding) {
+                                holding=true
+                                milestone("subscription_extended")
+                            }
+                        }
+                        withTimeoutOrNull(if(remaining<=0) POLL_MS else minOf(POLL_MS, remaining)) { wake.receive() }
                     }
                 } finally {
                     watcher.cancel()
@@ -227,6 +244,7 @@ class VoiceTurn(
             val count = synchronized(this) { turn.replies.size }
             return if (count == 0) Outcome.NoReply else Outcome.Replied(count)
         } finally {
+            milestone("subscription_closed")
             session.closeStream(subscription.id, "turn over")
         }
     }
@@ -273,6 +291,7 @@ class VoiceTurn(
         const val TEXT_ONLY_SETTLE_MS = 1_200L
         const val ACTION_REPLY_SETTLE_MS = 1_600L
         const val SETTLE_AFTER_REPLY_MS = 4_000L
+        const val PENDING_GOAL_MS = 11_000L
         const val POLL_MS = 200L
 
         /** Pre-open `/chat/subscribe` in parallel with recording to remove one RTT after speech ends. */

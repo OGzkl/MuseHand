@@ -11,6 +11,7 @@ internal class TaskJournal(private val context: Context) {
     private val app = context.applicationContext as? gg.ogzkl.musehand.MuseHandApp
     private val prefs = context.getSharedPreferences("task_outcome", Context.MODE_PRIVATE)
     private val saved = prefs.getString("state", null)
+    @Volatile var listening=false
     private var active = false
     val end = MutableStateFlow(if (saved == "active") TaskEnd.INTERRUPTED
         else TaskEnd.values().firstOrNull { it.name == saved })

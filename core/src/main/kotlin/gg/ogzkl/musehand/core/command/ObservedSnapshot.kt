@@ -32,7 +32,8 @@ data class ObservedSnapshot(
             touchBefore == touchAfter
 
     fun isReusable(phone: PhoneActions, now: Long, maxAgeMs: Long = MAX_REUSE_AGE_MS): Boolean {
-        if (!isConsistent()) return false
+        if (!isConsistent() || snap.activeWindow != null && snap.activeWindow != windowAfter) return false
+        if (snap.dynamicSurface() && now-readEnd > 180L) return false
         if (phone.lastEventMs() != eventAfter) return false
         if (now - readEnd !in 0L..maxAgeMs) return false
         if (phone.activePackage() != pkg || phone.windowId() != windowAfter ||

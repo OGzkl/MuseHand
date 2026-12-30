@@ -8,6 +8,9 @@ import kotlinx.serialization.json.JsonPrimitive
 class ShotRequest(val quality: Double, val budget: Int, val vision: VisionRequest? = null,
     val crop: String? = null, val marks: List<ScreenItem> = emptyList(), val viewportDp: Point? = null,
     val valid: () -> Boolean) {
+    var watchSurface = false
+    var surfaceGrid: IntArray? = null
+    var encodeMs = 0L
     var cropDp: ScreenItem? = null
     var reduceResolution = false
     fun fit(captures: Int = 1, encode: (Int, Double) -> Screenshot): Screenshot {
@@ -47,7 +50,8 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
             width == other.width && height == other.height && structural == other.structural &&
             keyboard == other.keyboard && visible == other.visible && generation == other.generation
     }
-    private data class Frame(val id: String, val state: State, val at: Long, val width: Int, val height: Int, val crop: ScreenItem?)
+    private data class Frame(val id: String, val state: State, val at: Long, val width: Int, val height: Int, val crop: ScreenItem?,
+        val grid:IntArray?, val touch:Long, val items:List<ScreenItem>)
     private var current: Frame? = null
 
     private data class Observation(
@@ -113,7 +117,7 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
                 rebound(old,snap,typing)?.let { return it }
             }
             val entry=SearchRegion.entry(snap,old.state.window)
-            if(entry!=null && old.items.getOrNull(i)==entry.copy(ref=null) &&
+            if(entry!=null && old.items.getOrNull(i)!=null && old.items[i]==SearchRegion.entry(snap.copy(items=old.items),old.state.window) &&
                 SearchRegion.rematch(snap.copy(items=old.items),snap,old.state.window,entry)) return entry
         }
         if (i !in snap.items.indices || i !in old.items.indices) return reject("ref_index")
@@ -144,8 +148,8 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
         val nowState = state(snap) ?: return reject("unavailable")
         val exact = if (phone.strictFreshness) nowState == old.state && snap.items.map { it.copy(ref = null) } == old.items
             else old.state.sameStructure(nowState) && sameStructuralItems(old.items, snap.items)
-        if (exact) return true
         if (old.touch!=phone.touchEpoch()) return reject("touch")
+        if (exact) return true
         if(typing!=null && search?.editable==true && !phone.strictFreshness && !old.fallback && age<=5000L &&
             phone.taskAdvice?.canPrepareSearch()==true && old.state.copy(tree=nowState.tree,structural=nowState.structural,
                 event=nowState.event,keyboard=nowState.keyboard)==nowState && rebound(old,snap,typing)==search && valid(nowState,true)) {
@@ -190,6 +194,7 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
 
     fun state(s: ScreenSnapshot): State? {
         val pkg = s.packageName ?: return null
+        if (s.activeWindow != null && s.activeWindow != phone.windowId()) return null
         if (s.incomplete || s.protectedContent || ScreenItems.protected(s.items) || s.width <= 0 || s.height <= 0) return null
         val state = State(pkg, phone.windowId(), phone.rotation(), s.width, s.height, TreeSignature.of(s),
             TreeSignature.structural(s), s.keyboardVisible, s.visiblePackages.toSet(), gate.generation, phone.lastEventMs())
@@ -204,8 +209,9 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
             (!strict || s.event == phone.lastEventMs()) && !policy.blocksAny(s.visible) && phone.visiblePackages() == s.visible
     }
 
-    fun publish(s: State, at: Long, shot: Screenshot.Frame, out: MutableMap<String, JsonElement>, crop: ScreenItem? = null) {
-        val frame = Frame(UUID.randomUUID().toString(), s, at, shot.width, shot.height, crop)
+    fun publish(s: State, at: Long, shot: Screenshot.Frame, out: MutableMap<String, JsonElement>, crop: ScreenItem? = null,
+                grid:IntArray? = null, items:List<ScreenItem> = emptyList()) {
+        val frame = Frame(UUID.randomUUID().toString(), s, at, shot.width, shot.height, crop, grid, phone.touchEpoch(), items.map { it.copy(ref=null) })
         if (crop != null) out["crop_dp"] = ScreenItems.entry(crop)
         current = frame
         out["frame_id"] = JsonPrimitive(frame.id)
@@ -214,11 +220,36 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
         out["rotation_quarters"] = JsonPrimitive(s.rotation)
     }
 
+    suspend fun verifiedPoint(p: Params, snap: ScreenSnapshot): Point? {
+        val frame = current ?: return null
+        val point = consume(p,snap) ?: return null
+        val grid = frame.grid ?: return point
+        if (grid.size != 384) return null
+        val v = VisionRequest(false,null,true,false,emptyList(),Point(snap.width,snap.height),"local_check",true)
+        val event = phone.lastEventMs()
+        fun fresh() = valid(frame.state) && event == phone.lastEventMs() && frame.touch == phone.touchEpoch()
+        val shot = phone.screenshot(ShotRequest(.75,0,v) { fresh() })
+        val currentGrid = v.grid
+        if (shot !is Screenshot.Frame || !fresh() || currentGrid?.size != 384) return null
+        val col = (point.x * 16 / snap.width).toInt()
+        val row = (point.y * 24 / snap.height).toInt()
+        for (y in maxOf(0,row-1)..minOf(23,row+1)) for (x in maxOf(0,col-1)..minOf(15,col+1)) {
+            val i=y*16+x
+            if (grid[i]!=currentGrid[i]) {
+                phone.diagnostics?.mark("visual_guard","changed")
+                return null
+            }
+        }
+        phone.diagnostics?.mark("visual_guard","matched")
+        return point
+    }
+
     fun consume(p: Params, snap: ScreenSnapshot): Point? {
         val f = current ?: return null
-        if (f.id != p.string("frame_id")) return null
+        if (f.touch != phone.touchEpoch() || f.id != p.string("frame_id")) return null
         clear()
         val nowState = state(snap) ?: return null
+        if (f.items.isNotEmpty() && !sameStructuralItems(f.items,snap.items)) return null
         val stateOk = if (phone.strictFreshness || f.crop!=null) nowState == f.state else f.state.sameStructure(nowState)
         if (clock.nowMs() - f.at !in 0L..10_000L || !stateOk) return null
         val x = p.number("image_x") ?: return null
@@ -241,6 +272,7 @@ internal class VisualFrame(private val phone: PhoneActions, private val clock: C
                 a.row != b.row || a.column != b.column || a.windowId != b.windowId || a.app != b.app ||
                 a.role != b.role || a.resourceId != b.resourceId || a.within != b.within || a.listKey != b.listKey ||
                 a.clickable != b.clickable || a.editable != b.editable || a.enabled != b.enabled ||
+                a.guardedClick != b.guardedClick || a.dialogPart != b.dialogPart || a.scrollable != b.scrollable ||
                 a.password != b.password || TreeSignature.foldDynamic(a.text) != TreeSignature.foldDynamic(b.text)) {
                 return false
             }

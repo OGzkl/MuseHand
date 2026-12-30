@@ -348,11 +348,14 @@ internal class ObservationBuffer(
                             snapshotLock.unlock()
                         }
                         currentCoroutineContext().ensureActive()
+                        if (tieredEnabled() && snap != null && foreground.get() == 0 && now()-start < 400 && snap.prepareAdvice())
+                            report("advice_prepared",null,snap.advicePrepUs() ?: 0L)
+                        currentCoroutineContext().ensureActive()
                         val state = synchronized(this@ObservationBuffer) {
                             if (revision == token) observe(snap, key, start, true) else null
                         }
                         val cost = now() - start
-                        budget.cost(now(), cost, snap?.let(PageDynamics::classify))
+                        budget.cost(now(), cost, snap?.let(PageDynamics::classify),nodes=snap?.items?.size ?: 0)
                         if (state == null) budget.feedback(now(), false)
                         debounce = (cost / 2 + 120L).coerceIn(150L, 420L)
                         next = start + maxOf(250L, debounce)
@@ -461,6 +464,7 @@ internal class ObservationBuffer(
         revision++
         diagnostics?.mark("preview_change", e.state.change)
         diagnostics?.mark("preview_age_ms", age)
+        e.snapshot.advicePrepUs()?.let { diagnostics?.mark("advice_preview_us", it) }
         report("hit", e.state, age)
         return e.snapshot
     }
@@ -480,7 +484,12 @@ internal class ObservationBuffer(
             read?.state?.stable!=true -> "unstable"
             else -> "stale_or_guarded"
         })
-        if (command == "phone.screen") {
+        if (!ok && attempted && !confirmingAction() && tiered && read?.state?.popup == false && read?.state?.keyboard == false) {
+            published = null
+            slot = null
+            revision++
+            openWindow("failure_observe", maxSamples = 1, budgetMs = 900L)
+        } else if (command == "phone.screen") {
             published = if (ok) read?.takeIf { it.state.change != "metadata" }?.let { e ->
                 val safe = e.snapshot.items.filter { !it.isActiveInput() && !it.password && it.app == e.snapshot.packageName }
                     .take(400).map { it.copy(ref = null) }

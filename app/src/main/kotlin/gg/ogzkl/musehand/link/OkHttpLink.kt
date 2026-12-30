@@ -12,7 +12,6 @@ import gg.ogzkl.musehand.core.link.MuseHttp
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -67,9 +66,10 @@ class OkHttpMuseHttp(
     }
 }
 
-class OkHttpSockets(private val client: OkHttpClient = MuseClient.okHttp) : LinkSocketFactory {
+class OkHttpSockets(private val client: OkHttpClient = MuseClient.okHttp,
+    private val report:(String,Int,Int,Long)->Unit = {_,_,_,_->}) : LinkSocketFactory {
     override fun open(url: String, headers: List<Pair<String, String>>): LinkSocket {
-        val socket = OkHttpLinkSocket()
+        val socket = OkHttpLinkSocket(report)
         val builder = Request.Builder().url(url)
         headers.forEach { (name, value) -> builder.addHeader(name, value) }
         socket.attach(client.newWebSocket(builder.build(), socket.listener))
@@ -78,13 +78,16 @@ class OkHttpSockets(private val client: OkHttpClient = MuseClient.okHttp) : Link
 }
 
 /** Binary messages in arrival order; a refused upgrade carries its HTTP status (401 stale token, 403 refused). */
-class OkHttpLinkSocket : LinkSocket {
-    private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+class OkHttpLinkSocket(private val report:(String,Int,Int,Long)->Unit = {_,_,_,_->}) : LinkSocket {
+    @Volatile private var receivedAt=System.nanoTime()
+    @Volatile private var sentAt=receivedAt
+    private val incoming = InboundFrames(report=report)
     @Volatile private var ws: WebSocket? = null
 
     val listener = object : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            incoming.trySend(bytes.toByteArray())
+            receivedAt=System.nanoTime()
+            if (!incoming.offer(bytes)) webSocket.cancel()
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -97,6 +100,9 @@ class OkHttpLinkSocket : LinkSocket {
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            val now=System.nanoTime()
+            report("failure_rx_idle",0,0,(now-receivedAt)/1000000)
+            report("failure_tx_idle",0,0,(now-sentAt)/1000000)
             incoming.close(LinkClosedException(t.message ?: "connection failed", response?.code))
         }
     }
@@ -108,6 +114,7 @@ class OkHttpLinkSocket : LinkSocket {
     override suspend fun send(bytes: ByteArray) {
         val socket = ws ?: throw LinkClosedException("not connected")
         if (!socket.send(bytes.toByteString())) throw LinkClosedException("send failed")
+        sentAt=System.nanoTime()
     }
 
     override suspend fun receive(): ByteArray = try {

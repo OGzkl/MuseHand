@@ -18,7 +18,7 @@ internal data class ControlGoal(val item: ScreenItem, val desired: Boolean?) {
         private val sensitive = Regex("支付|购买|扣费|订阅|授权|权限|隐私|协议|登录|验证码|删除|卸载|付款|permission|privacy|sign in|payment|delete|subscribe", RegexOption.IGNORE_CASE)
 
         private fun canDefer(s: ScreenSnapshot, item: ScreenItem): Boolean {
-            val title = s.items.singleOrNull { it.dialogPart=="android:id/alertTitle" }?.text?.trim()?.lowercase() ?: return false
+            val title = s.evidence(item.app,item.windowId).singleOrNull { it.dialogPart=="android:id/alertTitle" }?.text?.trim()?.lowercase() ?: return false
             if (s.items.any { it.checked || it.editable || it.password || it.role in setOf("CheckBox","Switch") ||
                     sensitive.containsMatchIn(it.text) || sensitive.containsMatchIn(it.description.orEmpty()) }) return false
             val button = item.text.trim().lowercase()
@@ -36,7 +36,7 @@ internal data class ControlGoal(val item: ScreenItem, val desired: Boolean?) {
             if (item==null || !item.enabled || !item.clickable || item.editable || item.password ||
                 item.app==null || item.app!=s.packageName || item.text.isBlank() || s.isLoading() ||
                 ScreenSafety.risky(s.items) || ScreenSafety.privateWindow(s.visiblePackages,item.app) ||
-                s.items.count { it.text==item.text }!=1 || p.has("double") || p.has("long_press_ms")) return null
+                s.evidence(item.app,item.windowId).count { it.text==item.text }!=1 || p.has("double") || p.has("long_press_ms")) return null
             if (p.has("desired_checked")) {
                 if (p.has("dismiss_popup") || item.role?.substringAfterLast('.')?.lowercase() !in
                     setOf("switch","checkbox","togglebutton")) return null

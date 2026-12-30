@@ -1,8 +1,6 @@
 // Copyright 2026 notef
 // SPDX-License-Identifier: Apache-2.0
-
 package gg.ogzkl.musehand.core.command
-
 import gg.ogzkl.musehand.core.command.ActionResults.Companion.fail
 import gg.ogzkl.musehand.core.link.LinkResult
 import java.util.Base64
@@ -13,7 +11,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-
 /** `phone.screen`, `camera.capture` and `device.health`. */
 internal class ScreenCommands(
     private val phone: PhoneActions,
@@ -61,7 +58,6 @@ internal class ScreenCommands(
         val compact = dsl || p.flag("compact") == true
         val layout = p.string("layout")
         if (p.has("layout") && layout !in setOf("cards", "chat")) return fail("invalid layout")
-        fun serializeTree() = ScreenItems.toJson(snap.items, detailed, snap.height, p.string("prefer")?.take(100), compact, snap.packageName)
         val payload = linkedMapOf<String, JsonElement>(
             "width" to JsonPrimitive(snap.width.roundToInt()),
             "height" to JsonPrimitive(snap.height.roundToInt()),
@@ -77,12 +73,8 @@ internal class ScreenCommands(
                 phone.diagnostics?.mark("serialize_ms", (clock.nowMs() - t0).coerceAtLeast(0L))
                 return
             }
-            val texts = serializeTree()
-            phone.diagnostics?.mark("serialize_ms", (clock.nowMs() - t0).coerceAtLeast(0L))
-            payload["texts"] = texts
-            payload["truncated"] = JsonPrimitive(snap.incomplete || (!compact && texts.size < snap.items.size))
-            phone.diagnostics?.mark("output_nodes",texts.size)
-            payload["retained"] = JsonPrimitive(texts.size)
+            screenRows(snap,compact,detailed,p.string("prefer"),phone.diagnostics,payload)
+            phone.diagnostics?.mark("serialize_ms",clock.nowMs()-t0)
         }
         if (layout != null && initial != null) payload["layout"] = VisualEvidence.layout(snap, layout)
         if (compact) {
@@ -127,20 +119,21 @@ internal class ScreenCommands(
         if (p.has("ocr_region") && (!ocr || p.string("ocr_region") == null)) return fail("invalid OCR region")
         val inspect = p.flag("vision") == true || p.has("compare_frame_id") || autoIcons
         val adaptive = layout != null || p.flag("ocr") == true || p.flag("vision") == true || p.has("compare_frame_id") || p.has("since_observation_id") || detailed || compact
-        val toVm = !routed && (p.flag("upload") ?: (!adaptive && speed == ActionSpeed.STABLE))
+        val defaultVm = !routed && (p.flag("upload") ?: (!adaptive && speed == ActionSpeed.STABLE))
         val needsVisual = snap.items.isEmpty() || snap.visualFallbackSuggested
-        val inline = if (routed) route=="image" else p.flag("include_image") ?: (!adaptive && (speed == ActionSpeed.STABLE ||
-            (speed == ActionSpeed.BALANCED && needsVisual && !toVm)))
+        val defaultInline = if (routed) route=="image" else p.flag("include_image") ?: (!adaptive && (speed == ActionSpeed.STABLE ||
+            (speed == ActionSpeed.BALANCED && needsVisual && !defaultVm)))
+        if (defaultInline) attachTree()
+        val (toVm,inline) = Delivery(defaultVm,defaultInline).select(phone.imageDelivery,
+            routed || p.has("include_image") || p.has("upload"),Utf8Length.jsonBytes(JsonObject(payload)))
+        phone.diagnostics?.mark("image_route",if (toVm && inline) "both" else if (toVm) "vm" else if (inline) "inline" else "none")
         val highDetailVision = p.has("compare_frame_id") || snap.visualFallbackSuggested || retryOcr
         val vision = if (inspect || ocr) VisionRequest(ocr, if (retryOcr && tabRegion != null) tabRegion else if (autoOcr) snap.visualRegion else p.string("ocr_region"), inspect, inline || toVm,
             snap.items.filter { it.app == snap.packageName && it.windowId == initial?.window && it.enabled &&
                 it.clickable && it.text.isBlank() && !it.editable && !it.password }.take(16),
             Point(snap.width, snap.height), key, highDetail = highDetailVision) else null
         if (inline || toVm || vision != null) {
-            if (inline) attachTree()
-            val overhead = if (inline) JsonObject(payload).toString().toByteArray().size + 2048 else 0
-            val budget = if (inline) minOf(INLINE_JPEG_BUDGET, ((256 * 1024 - overhead) / 4 * 3).coerceAtLeast(0))
-                else Int.MAX_VALUE
+            val budget = if (inline) imageBudget(payload,ocr,inspect,unlabeledIcons.size.coerceAtMost(16)) else Int.MAX_VALUE
             val crop = if (p.flag("auto_roi")==true && vision==null && initial!=null && frames.valid(initial))
                 results.regions.update(key,snap,clock.nowMs()) else null
             val markTargets = if ((inline || toVm) && crop == null && !snap.protectedContent && (needsVisual || route == "image" || autoIcons))
@@ -150,6 +143,7 @@ internal class ScreenCommands(
                 is Screenshot.Frame -> {
                     if (ocr) {
                         val lines = vision?.lines?.let { vision.scaled(it, shot) }
+                        vision?.recordOcr(phone.diagnostics)
                         payload["ocr_reused"] = JsonPrimitive(vision?.reused == true)
                         if (lines != null && ScreenSafety.risky(lines)) {
                             frames.clear()
@@ -163,7 +157,10 @@ internal class ScreenCommands(
                     }
                     if (!frames.stillValid()) return fail("screen changed during capture")
                     val uploadResult = coroutineScope {
-                        val uploadJob = if (toVm && shot is Screenshot.Jpeg) async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { upload(shot.bytes) } else null
+                        val uploadJob = if (toVm && shot is Screenshot.Jpeg) async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                            phone.diagnostics?.mark("upload_bytes",shot.bytes.size)
+                            upload(shot.bytes)
+                        } else null
                         attachTree()
                         if (vision != null) {
                             val evidence = VisualEvidence.match(snap, vision)
@@ -186,7 +183,11 @@ internal class ScreenCommands(
                                 }
                             })
                         }
-                        uploadJob?.await()
+                        val wait = clock.nowMs()
+                        uploadJob?.await().also { path -> if (uploadJob!=null) {
+                            phone.diagnostics?.mark("upload_wait_ms",clock.nowMs()-wait)
+                            phone.diagnostics?.mark("upload_ok",path!=null)
+                        } }
                     }
                     if (toVm && shot is Screenshot.Jpeg) {
                         if (!frames.stillValid()) {
@@ -227,7 +228,6 @@ internal class ScreenCommands(
             results.hints.attach(snap, payload, owner(), phone)
         return LinkResult.ok(JsonObject(payload))
     }
-
     suspend fun capture(p: Params): JsonObject {
         val quality = p.number("quality")?.takeIf { it.isFinite() }?.coerceIn(0.3, 0.85) ?: SCREEN_QUALITY
         val snap = results.readable() ?: return fail("could not read screen")
@@ -246,7 +246,6 @@ internal class ScreenCommands(
             is Screenshot.Unavailable -> fail("camera.capture unavailable: ${shot.reason}")
         }
     }
-
     fun health(): JsonObject {
         val r = phone.readiness()
         val size = phone.displaySizeDp()
@@ -295,33 +294,33 @@ internal class ScreenCommands(
             }),
         )))
     }
-
     private suspend fun shot(snap: ScreenSnapshot, quality: Double, budget: Int,
         meta: MutableMap<String, JsonElement>, vision: VisionRequest? = null, crop: String? = null,
         marks: List<ScreenItem> = emptyList(), implicitIcons: Boolean = false): Screenshot {
         val initial = frames.state(snap) ?: return Screenshot.Unavailable("protected_or_changed")
         val at = clock.nowMs()
         val request = ShotRequest(quality, budget, vision, crop, marks, if (marks.isNotEmpty()) Point(snap.width, snap.height) else null) { frames.valid(initial) }
+        request.watchSurface = snap.dynamicSurface() && (vision == null || vision.encode)
         val previous = icons
         icons = null
         val touch = phone.touchEpoch()
         val cacheable = implicitIcons && vision != null && !vision.encode && crop == null && marks.isEmpty() &&
             IconSample.eligible(snap) && frames.valid(initial, true)
-        val hit = if (cacheable && vision != null) previous?.restore(at, initial, touch, vision) else null
+        val hit = if (cacheable) previous?.restore(at, initial, touch, vision) else null
         val shot = hit ?: phone.screenshot(request)
         if (hit != null) phone.diagnostics?.mark("icon_scan_reused", true)
-        else if (cacheable && vision != null && shot is Screenshot.Local && frames.valid(initial, true) &&
+        else if (cacheable && shot is Screenshot.Local && frames.valid(initial, true) &&
             touch == phone.touchEpoch()) icons = IconSample.save(initial, touch, at, shot, vision)
+        phone.diagnostics?.mark("jpeg_ms",request.encodeMs)
         phone.diagnostics?.mark("reduced_resolution",request.reduceResolution)
         if (shot is Screenshot.Frame && crop != null && request.cropDp == null)
             return Screenshot.Unavailable("region_not_supported")
         if (!frames.valid(initial)) return Screenshot.Unavailable("screen_changed")
         if (shot is Screenshot.Frame) {
-            frames.publish(initial, if (hit != null && previous != null) previous.at else at, shot, meta, request.cropDp)
+            frames.publish(initial, if (hit != null && previous != null) previous.at else at, shot, meta, request.cropDp,request.surfaceGrid,snap.items)
         }
         return shot
     }
-
     companion object {
         /** Target long-side cap and 540 px short-side sweet spot (540x1200 on 20:9 displays). */
         const val SCREEN_SIDE = 1200

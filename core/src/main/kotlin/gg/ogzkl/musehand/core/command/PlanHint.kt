@@ -12,7 +12,7 @@ internal class PlanHintWindow(private val clock: Clock) {
     fun afterAction(s:ScreenSnapshot, out:MutableMap<String,JsonElement>, policy:OwnerPolicy, phone:PhoneActions, opened:Boolean) {
         if ("outcome" !in out) attach(s,out,policy,phone)
         else if (out["outcome"]==JsonPrimitive("verified")) {
-            if(opened) attach(s,out,policy,phone)
+            if(opened || phone.taskAdvice?.canPrepareSearch()==true && SearchRegion.entry(s,phone.windowId())?.editable==true) attach(s,out,policy,phone)
             else if(!policy.paused && !policy.guideOnly && !policy.blocksAny(s.visiblePackages))
                 phone.taskAdvice?.batch(s,null,out,phone,clock.nowMs())
         }
@@ -72,7 +72,7 @@ internal object PlanHint {
         if (!safe(s,policy)) return
         val words = if (s.packageName == "com.android.settings") settings else CommerceEvidence.words(s.packageName) + navigation
         val labels = words.asSequence().distinct().filter { word ->
-            s.items.singleOrNull { it.text == word }?.let { it.app == s.packageName && it.enabled && !it.editable } == true
+            s.index.labels[word]?.singleOrNull()?.let { it.app == s.packageName && it.enabled && !it.editable } == true
         }.take(2).toList()
         if (labels.size != 2) return
         out["plan_hint"] = buildJsonObject {

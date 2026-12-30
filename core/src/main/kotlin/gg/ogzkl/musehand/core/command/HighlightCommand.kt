@@ -36,13 +36,13 @@ internal class HighlightCommand(
             p.has("resource_id") -> {
                 val rawId = p.string("resource_id") ?: return fail("invalid resource")
                 val id = if (rawId.startsWith("id/") && snap.packageName != null) "${snap.packageName}:$rawId" else rawId
-                val hit = snap.items.singleOrNull { !it.password && it.app == snap.packageName && it.resourceId == id }
+                val hit = snap.evidence(phone.activePackage(),phone.windowId()).singleOrNull { !it.password && it.app == snap.packageName && it.resourceId == id }
                     ?: return fail("target not found or ambiguous")
                 Point(hit.centerX, hit.centerY)
             }
             p.has("label") -> {
                 val label = p.label() ?: return fail("invalid label")
-                val matches = ScreenText.exactMatches(snap.items, listOf(label))
+                val matches = ScreenText.exactMatches(snap.evidence(phone.activePackage(),phone.windowId()), listOf(label))
                 if (matches.isEmpty()) return fail("label not found")
                 if (matches.size > 1) return fail("ambiguous label")
                 val hit = matches.single()

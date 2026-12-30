@@ -36,7 +36,7 @@ internal data class ReadStamp(val window: Int, val event: Long, val rotation: In
 internal object PopupPolicy {
     private val defer = Params(JsonObject(mapOf("dismiss_popup" to JsonPrimitive(true))))
     fun candidate(s:ScreenSnapshot, window:Int):ControlGoal? {
-        if (s.incomplete || s.protectedContent || s.keyboardVisible || window<0 ||
+        if (s.incomplete || s.protectedContent || s.keyboardVisible || window<0 || s.activeWindow!=null && s.activeWindow!=window ||
             s.items.any { it.password || it.editable || it.app!=s.packageName || it.windowId!=window }) return null
         val title=s.items.singleOrNull { it.dialogPart=="android:id/alertTitle" } ?: return null
         val button=s.items.singleOrNull { it.dialogPart=="android:id/button2" } ?: return null

@@ -68,7 +68,10 @@ class ScreenTreeReader(
             coveredRegion.op(region, Region.Op.UNION)
             val bounds = visibleArea.bounds
             checkBudget()
-            val root = window.root ?: continue
+            val root = window.root
+            if (root == null) { if (TreeContract.required(window)) incomplete = true
+                continue
+            }
             val app = root.packageName?.toString()?.also(packages::add)
             if (window.isActive) {
                 active = app
@@ -76,12 +79,7 @@ class ScreenTreeReader(
             }
             // Safe multi-condition pruning for inactive SystemUI edge bars (top status bar / bottom nav bar).
             // Occlusion (coveredRegion) and visiblePackages are already recorded above; dialogs/shades are never pruned.
-            val isEdgeSystemBar = window.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
-                !window.isActive && !window.isFocused && app == "com.android.systemui" &&
-                active != "com.android.systemui" &&
-                ((bounds.top == 0 && bounds.bottom <= (sizePx.y * 0.08).toInt()) ||
-                    (bounds.bottom >= sizePx.y - 4 && bounds.height() <= (sizePx.y * 0.09).toInt()))
-            if (isEdgeSystemBar) { systemBarsSkipped++; continue }
+            if (TreeContract.edgeBar(window,app,active,bounds,sizePx.y)) { systemBarsSkipped++; continue }
             val budget = intArrayOf(MAX_NODES)
             val scope = Scope(bounds, visibleArea, app, density, screenAreaPx, contentTopPx, contentBottomPx)
             collect(root, scope, raw, budget)
@@ -102,6 +100,7 @@ class ScreenTreeReader(
             }
         }
         if (active != null) packages += active
+        if (active == null || activeWindowId < 0) incomplete = true
         diagnostics?.mark("tree_visited",visited)
         diagnostics?.mark("tree_pruned",pruned)
         if (systemBarsSkipped > 0) diagnostics?.mark("system_bars_skipped", systemBarsSkipped)
@@ -111,11 +110,10 @@ class ScreenTreeReader(
         return ScreenSnapshot(
             width = widthDp,
             height = heightDp,
-            items = ScreenItems.arrange(raw.filterNot { it.app=="com.android.systemui" &&
-                active!="com.android.systemui" && it.windowId!=activeWindowId && !it.editable &&
-                (it.text.contains("通知：") || it.text.contains(" notification: ",ignoreCase=true)) },
+            items = ScreenItems.arrange(raw.filterNot { TreeContract.notification(it.app,active,it.windowId,activeWindowId,it.editable,it.text) },
                 widthDp, heightDp, full = true),
             packageName = active,
+            activeWindow = activeWindowId.takeIf { it >= 0 },
             keyboardVisible = keyboard,
             visiblePackages = packages,
             protectedContent = protected,
@@ -199,8 +197,7 @@ class ScreenTreeReader(
                 }
                 out.add(it.copy(within = parentId, row = rowIndex, listKey = list,
                     listColumn = columnIndex ?: inheritedColumn,
-                    dialogPart = rawResId?.takeIf { id ->
-                        id=="android:id/alertTitle" || id=="android:id/button2" }))
+                    dialogPart = TreeContract.dialog(rawResId)))
             }
         }
         val parentArea = scope.area

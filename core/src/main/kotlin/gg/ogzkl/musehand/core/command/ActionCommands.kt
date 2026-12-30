@@ -66,16 +66,16 @@ internal class ActionCommands(
         } else if (p.has("handle")) {
             if (!bound || focus || filtered || visual || id != null || listOf("x", "y", "label", "index").any(p::has))
                 return fail("handle requires observation_id and no other selector")
-            val hit = snap.items.singleOrNull {
+            val hit = snap.evidence(phone.activePackage(),window).singleOrNull {
                 !it.password && it.enabled && !it.scrollable && ScreenItems.handle(it) == p.string("handle")
             } ?: return fail("stale or ambiguous handle")
             target = hit
             Point(hit.centerX, hit.centerY)
         } else if (visual) {
             if (focus || listOf("x", "y", "label", "resource_id").any(p::has)) return fail("ambiguous visual tap")
-            frames.consume(p, snap) ?: return fail("stale or invalid frame; observe again")
+            frames.verifiedPoint(p, snap) ?: return fail("stale or invalid frame; observe again")
         } else if (id != null) {
-            val matches = snap.items.filter {
+            val matches = snap.evidence(phone.activePackage(),window).filter {
                 !it.password && it.app != null && it.app == snap.packageName && it.resourceId == id &&
                     TargetFilter.matches(it, p, snap.height) &&
                     (p.label() == null || it.text == p.label())
@@ -87,7 +87,7 @@ internal class ActionCommands(
             target = hit
             Point(hit.centerX, hit.centerY)
         } else if (filtered || p.label() != null) {
-            val candidates = snap.items.filter { !it.password && TargetFilter.matches(it, p, snap.height) }
+            val candidates = (if (p.has("index")) snap.items else snap.evidence(phone.activePackage(),window)).filter { !it.password && TargetFilter.matches(it, p, snap.height) }
             val exact = p.label()?.let { prepared?.invoke(snap,candidates,it) ?: ScreenText.exactMatches(candidates, listOf(it)) } ?: candidates
             val found = if (exact.isEmpty() && simpleRef && !filtered && !phone.strictFreshness) SearchRegion.fallback(p,snap,window) else exact
             if (found.isEmpty()) return results.missingLabel(snap, original, preT0, p.label(), candidates, !filtered && simpleRef)

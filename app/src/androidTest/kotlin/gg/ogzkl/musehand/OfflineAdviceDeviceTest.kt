@@ -9,6 +9,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OfflineAdviceDeviceTest {
+    @Test fun pageIdentityAndTransport() {
+        val n=ScreenItem("test",0.0,0.0,30.0,40.0,app="demo",windowId=1)
+        val s=ScreenSnapshot(300.0,600.0,listOf(n),"demo",activeWindow=1)
+        assertNotEquals(TreeSignature.of(s),TreeSignature.of(s.copy(items=listOf(n.copy(enabled=false)))))
+        assertTrue(s.prepareAdvice())
+        assertFalse(s.copy(incomplete=true).prepareAdvice())
+        val q=gg.ogzkl.musehand.link.InboundFrames(1,8)
+        val packet=okio.ByteString.of(1,2)
+        assertTrue(q.offer(packet))
+        assertFalse(q.offer(packet))
+    }
+
+    @Test fun exactOcrRegion() {
+        val bitmap=android.graphics.Bitmap.createBitmap(540,1200,android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            val region=requireNotNull(OcrRegion.parse(null,540,1200))
+            val before=gg.ogzkl.musehand.a11y.NativeVision.fingerprint(bitmap,region)
+            bitmap.setPixel(17,19,android.graphics.Color.RED)
+            assertFalse(before.contentEquals(gg.ogzkl.musehand.a11y.NativeVision.fingerprint(bitmap,region)))
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun scaledHardwareFrame() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT>=29)
         val scaler=gg.ogzkl.musehand.a11y.FrameScaler()

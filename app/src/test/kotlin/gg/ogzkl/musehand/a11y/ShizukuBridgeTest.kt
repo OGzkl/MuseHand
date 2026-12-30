@@ -117,6 +117,17 @@ class ShizukuBridgeTest {
         assertEquals(1, backend.unbindCalls)
     }
 
+    @Test fun remoteContractRetainsDialogAndWindowAndFiltersInactiveNotifications() {
+        val phone = ShizukuPhone(app, AccessibilityPhone(app))
+        val json = """{"active":"demo","activeWindow":7,"incomplete":true,"items":[
+            {"text":"Later","app":"demo","win":7,"dialog":"android:id/button2","l":1,"t":1,"r":90,"b":40},
+            {"text":"通知：hidden","app":"com.android.systemui","win":8,"l":1,"t":45,"r":90,"b":80}]}"""
+        val s = requireNotNull(phone.parseSnapshot(json,360.0,800.0))
+        assertTrue(s.incomplete)
+        assertEquals(7,s.activeWindow)
+        assertEquals(TreeContract.dialog("android:id/button2"),s.items.single().dialogPart)
+    }
+
     @Test fun parseSnapshotPreservesItemsAndFlagsProtectedContent() {
         val phone = ShizukuPhone(app, AccessibilityPhone(app))
         val json = """

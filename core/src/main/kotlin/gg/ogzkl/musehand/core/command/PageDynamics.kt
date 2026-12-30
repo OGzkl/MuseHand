@@ -50,7 +50,7 @@ internal object NavigationRegion {
             s.visualFallbackSuggested || s.isLoading() || ScreenSafety.privateWindow(s.visiblePackages, s.packageName) ||
             ScreenSafety.risky(s.items) ||
             s.items.any { it.isActiveInput() || it.dialogPart != null || ScreenSafety.yellowAction(it) != null }) return null
-        val raw = ScreenText.exactMatches(s.items, listOf(label)).singleOrNull() ?: return null
+        val raw = ScreenText.exactMatches(s.evidence(s.packageName,window), listOf(label)).singleOrNull() ?: return null
         val n = TabStrip.cells(s).singleOrNull { it.text == label && it.windowId == raw.windowId &&
             raw.left >= it.left && raw.right <= it.right && raw.top >= it.top && raw.bottom <= it.bottom } ?: raw
         if (n.app == s.packageName && n.windowId == window && n.enabled && !n.guardedClick &&

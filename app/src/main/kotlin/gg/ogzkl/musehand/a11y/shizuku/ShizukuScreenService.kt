@@ -3,6 +3,7 @@
 
 package gg.ogzkl.musehand.a11y.shizuku
 
+import gg.ogzkl.musehand.a11y.TreeContract
 import android.annotation.SuppressLint
 import android.app.UiAutomation
 import android.graphics.Bitmap
@@ -308,6 +309,8 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
             val coveredRegion = Region()
             val packages = LinkedHashSet<String>()
             val items = JSONArray()
+            val limit = TreeLimit()
+            var activeWindow = -1
             var keyboard = false
             var incomplete = false
             var activePkg: String? = null
@@ -332,11 +335,15 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
                 if (!visibleArea.op(coveredRegion, Region.Op.DIFFERENCE)) continue
                 coveredRegion.op(region, Region.Op.UNION)
                 val bounds = visibleArea.bounds
-                val root = window.root ?: continue
+                val root = window.root
+                if (root == null) { if (TreeContract.required(window)) incomplete = true
+                    continue
+                }
                 val app = root.packageName?.toString()?.also(packages::add)
-                if (window.isActive) activePkg = app
+                if (window.isActive) { activePkg = app; activeWindow = window.id }
+                if (TreeContract.edgeBar(window,app,activePkg,bounds,heightPx)) continue
                 val budget = intArrayOf(MAX_NODES)
-                val ctx = WalkCtx(bounds, visibleArea, app, d, screenArea, contentTop, contentBottom)
+                val ctx = WalkCtx(bounds, visibleArea, app, d, screenArea, contentTop, contentBottom, limit)
                 collect(root, ctx, items, budget)
                 if (budget[0] < 0) incomplete = true
                 if (ctx.largeVisualSurface && !largeVisualSurface) {
@@ -348,11 +355,12 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
             if (windows.isEmpty()) {
                 val activeRoot = ui.rootInActiveWindow
                 if (activeRoot != null) {
+                    activeWindow = activeRoot.windowId
                     val app = activeRoot.packageName?.toString()?.also(packages::add)
                     if (activePkg == null) activePkg = app
                     val fullBounds = Rect(0, 0, widthPx, heightPx)
                     val budget = intArrayOf(MAX_NODES)
-                    val ctx = WalkCtx(fullBounds, Region(fullBounds), app, d, screenArea, contentTop, contentBottom)
+                    val ctx = WalkCtx(fullBounds, Region(fullBounds), app, d, screenArea, contentTop, contentBottom, limit)
                     collect(activeRoot, ctx, items, budget)
                     if (budget[0] < 0) incomplete = true
                     if (ctx.largeVisualSurface && !largeVisualSurface) {
@@ -363,13 +371,17 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
                 }
             }
             if (activePkg == null) {
-                activePkg = ui.rootInActiveWindow?.packageName?.toString()
+                val fallbackRoot = ui.rootInActiveWindow
+                activePkg = fallbackRoot?.packageName?.toString()
+                activeWindow = fallbackRoot?.windowId ?: -1
             }
             if (activePkg != null) packages += activePkg
             JSONObject().apply {
                 put("active", activePkg ?: JSONObject.NULL)
                 put("keyboard", keyboard)
-                put("incomplete", incomplete)
+                put("activeWindow", activeWindow)
+                put("incomplete", incomplete || limit.reason != null || activePkg == null || activeWindow < 0)
+                put("limit",limit.reason)
                 put("visualFallback", largeVisualSurface && contentTexts <= 2)
                 surfaceBounds?.let { put("visualRegion", VisibleArea.normalized(it, widthPx, heightPx)) }
                 put("packages", JSONArray(packages.toList()))
@@ -504,6 +516,11 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         }
     }
 
+    private class TreeLimit {
+        var remaining = 360 * 1024
+        var reason: String? = null
+    }
+
     private class WalkCtx(
         val window: Rect,
         var area: Region,
@@ -512,6 +529,7 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         val screenAreaPx: Long,
         val contentTopPx: Int,
         val contentBottomPx: Int,
+        val limit: TreeLimit,
     ) {
         val idPrefix: String? = app?.let { "$it:id/" }
         var largeVisualSurface = false
@@ -583,7 +601,7 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         scrollable: Boolean,
         out: JSONArray,
     ) {
-        if (out.length() >= MAX_EMITTED || bounds.isEmpty || ctx.area.quickReject(bounds)) return
+        if (ctx.limit.reason != null || bounds.isEmpty || ctx.area.quickReject(bounds)) return
         val password = node.isPassword
         val showingHint = node.isShowingHintText
         val rawText = if (password) "" else node.text?.toString().orEmpty()
@@ -604,11 +622,14 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         val box = Rect(bounds)
         if (!box.intersect(ctx.window)) return
         if (!VisibleArea.clip(box, ctx.area)) return
+        if (out.length() >= MAX_EMITTED) { ctx.limit.reason = "nodes"; return }
+        if (text.length > 32768) { ctx.limit.reason = "text"; return }
         if (text.isNotBlank() && box.centerY() in ctx.contentTopPx..ctx.contentBottomPx) ctx.contentTextCount++
         val d = ctx.density
         val checked = if (Build.VERSION.SDK_INT >= 36) node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
         else @Suppress("DEPRECATION") node.isChecked
-        out.put(JSONObject().apply {
+        val entry = JSONObject().apply {
+            TreeContract.dialog(node.viewIdResourceName)?.let { put("dialog", it) }
             put("text", text)
             put("l", box.left / d)
             put("t", box.top / d)
@@ -636,7 +657,10 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
             if (!password && resourceId != null) put("rid", resourceId)
             if (parentId != null) put("w", parentId)
             if (listKey != null) put("lk", listKey)
-        })
+        }
+        val encoded = entry.toString()
+        ctx.limit.remaining -= maxOf(encoded.length * 2,encoded.toByteArray().size) + 2
+        if (ctx.limit.remaining < 0) ctx.limit.reason = "bytes" else out.put(entry)
     }
 
     private companion object {

@@ -63,6 +63,7 @@ interface PhoneActions {
     fun messagesAfter(pkg: String, sequence: Long): List<String> = emptyList()
     /** Visual feedback only. Call after input guards, never for queueing or observation. */
     fun controlLight(active: Boolean, immediate: Boolean = false) {}
+    val imageDelivery: ImageDelivery get() = ImageDelivery.COMPAT
     val speed: ActionSpeed get() = ActionSpeed.STABLE
     /** True when system animations are scaled to 0 during the current task, allowing tighter settle windows. */
     val animationsDisabled: Boolean get() = false

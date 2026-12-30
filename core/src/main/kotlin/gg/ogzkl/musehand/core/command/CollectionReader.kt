@@ -163,7 +163,7 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
                 diag?.mark("list_read_retry",true)
                 phone.snapshot() ?: return if(rows.isEmpty()) LinkResult.error("no list screen") else finish("read_lost")
             }
-            if (invalid() || snap.incomplete || snap.protectedContent || snap.keyboardVisible ||
+            if (invalid() || snap.activeWindow!=null && snap.activeWindow!=window || snap.incomplete || snap.protectedContent || snap.keyboardVisible ||
                 snap.packageName!=pkg || ScreenSafety.risky(snap.items) || owner().blocksAny(snap.visiblePackages) ||
                 ScreenSafety.privateWindow(snap.visiblePackages,pkg)) return LinkResult.error("list unavailable")
             if (snap.isLoading()) return finish("loading")
@@ -191,7 +191,7 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
                     retries++
                     event=phone.lastEventMs()
                     val fresh=phone.snapshot() ?: continue
-                    if (invalid() || fresh.packageName!=pkg || fresh.incomplete || fresh.protectedContent ||
+                    if (invalid() || fresh.activeWindow!=null && fresh.activeWindow!=window || fresh.packageName!=pkg || fresh.incomplete || fresh.protectedContent ||
                         fresh.keyboardVisible || ScreenSafety.privateWindow(fresh.visiblePackages,pkg) ||
                         owner().blocksAny(fresh.visiblePackages) || ScreenSafety.risky(fresh.items) ||
                         fresh.items.any { it.dialogPart!=null }) return finish("unstable")
