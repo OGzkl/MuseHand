@@ -72,6 +72,7 @@ internal class PlanCommand(
                 return fail("resume requires matching plan, same window and read-only checks")
             checkNotNull(previous)
             op.checkpoint = checkpoint
+            op.searchContext = previous.searchContext
             op.completed = offset
             op.progress = previous.progress.take(offset)
         }
@@ -97,10 +98,12 @@ internal class PlanCommand(
             op.progress = op.progress + "ok"
             op.completed = index
             op.checkpoint = Triple(generation,phone.touchEpoch(),clock.nowMs())
+        }, onSearchContext = { ctx ->
+            if (ctx != null) op.searchContext = ctx
         })
         executor.memory = memory
         val report = try {
-            executor.run(plan, start + limit, offset, previous?.baseline)
+            executor.run(plan, start + limit, offset, previous?.baseline, previous?.searchContext)
         } catch (e: CancellationException) {
             executor.cancel()
             throw e

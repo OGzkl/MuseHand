@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -42,9 +43,10 @@ import kotlinx.coroutines.launch
  * app; its scanner may want a device name Android cannot advertise (DESIGN.md 16, risk 4).
  */
 @SuppressLint("MissingPermission")
-class BlePairingPeripheral(private val context: Context, sdkToken: String) {
+internal class BlePairingPeripheral(private val context: Context, sdkToken: String, private val bridge: LanBridge? = null) {
     sealed class State {
         data object Idle : State()
+        data object Starting : State()
         data object Advertising : State()
         data object Connected : State()
         data class Paired(val vmName: String) : State()
@@ -54,7 +56,7 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
     val state = MutableStateFlow<State>(State.Idle)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val manager = context.getSystemService(BluetoothManager::class.java)
-    private val responder = PairingResponder(PairingResponder.newSession(sdkToken.trim(), BuildConfig.VERSION_NAME), sdkToken.trim())
+    private val responder by lazy { PairingResponder(PairingResponder.newSession(sdkToken.trim(), BuildConfig.VERSION_NAME), sdkToken.trim()) }
     private val lock = Any()
     private var server: BluetoothGattServer? = null
     private var tx: BluetoothGattCharacteristic? = null
@@ -65,8 +67,9 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
     private val prepared = ByteArrayOutputStream()
 
     private val advertising = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings) { if (server != null && state.value == State.Starting) state.value = State.Advertising }
         override fun onStartFailure(errorCode: Int) {
-            state.value = State.Failed("advertise_$errorCode")
+            stop(State.Failed("advertise_$errorCode"))
         }
     }
 
@@ -77,9 +80,16 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
             state.value = State.Failed("bluetooth_unavailable")
             return
         }
+        state.value = State.Starting
         val gatt = manager.openGattServer(context, callback) ?: return run { state.value = State.Failed("gatt_unavailable") }
         server = gatt
-        gatt.addService(setupService())
+        if (!gatt.addService(setupService())) return stop(State.Failed("gatt_add"))
+        scope.launch { delay(TIMEOUT_MS); if (state.value !is State.Paired) stop(State.Failed("timeout")) }
+    }
+
+    private fun advertise() {
+        val adapter = manager?.adapter ?: return stop(State.Failed("bluetooth_unavailable"))
+        val advertiser = adapter.bluetoothLeAdvertiser ?: return stop(State.Failed("bluetooth_unavailable"))
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setConnectable(true)
@@ -89,11 +99,7 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
         val name = adapter.name.orEmpty()
         val response = AdvertiseData.Builder().setIncludeDeviceName(name.toByteArray().size <= MAX_NAME_BYTES).build()
         advertiser.startAdvertising(settings, data, response, advertising)
-        state.value = State.Advertising
-        scope.launch {
-            delay(TIMEOUT_MS)
-            if (state.value !is State.Paired) stop(State.Failed("timeout"))
-        }
+
     }
 
     fun stop(final: State = State.Idle) {
@@ -124,23 +130,30 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
     }
 
     private val callback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            if (server == null) return
+            if (status != BluetoothGatt.GATT_SUCCESS || runCatching { advertise() }.isFailure) stop(State.Failed("gatt_service"))
+        }
         override fun onConnectionStateChange(dev: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothGatt.STATE_CONNECTED) {
-                synchronized(lock) { device = dev }
+                synchronized(lock) { if (device != null && device != dev) { server?.cancelConnection(dev); return }; device = dev }
                 if (state.value is State.Advertising) state.value = State.Connected
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
                 synchronized(lock) {
+                    if (device != dev) return
                     device = null
+                    mtu = DEFAULT_MTU
+                    prepared.reset()
                     queue.clear()
                     sending = false
-                    responder.disconnected()
+                    if (bridge == null) responder.disconnected() else stop(State.Failed("disconnected"))
                 }
                 if (state.value is State.Connected) state.value = State.Advertising
             }
         }
 
         override fun onMtuChanged(dev: BluetoothDevice, newMtu: Int) {
-            synchronized(lock) { mtu = newMtu.coerceAtMost(MAX_MTU) }
+            synchronized(lock) { if (device == dev) mtu = newMtu.coerceIn(DEFAULT_MTU, MAX_MTU) }
         }
 
         override fun onCharacteristicWriteRequest(
@@ -148,12 +161,20 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
             preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?,
         ) {
             val bytes = value ?: ByteArray(0)
+            val valid = synchronized(lock) {
+                device == dev && bytes.isNotEmpty() && bytes.size <= 8192 &&
+                    (if (preparedWrite) offset == prepared.size() && offset + bytes.size <= 8192 else offset == 0)
+            }
+            if (!valid) {
+                if (responseNeeded) server?.sendResponse(dev, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                return
+            }
             if (preparedWrite) synchronized(lock) { prepared.write(bytes) } else receive(bytes)
             if (responseNeeded) server?.sendResponse(dev, requestId, BluetoothGatt.GATT_SUCCESS, offset, bytes)
         }
 
         override fun onExecuteWrite(dev: BluetoothDevice, requestId: Int, execute: Boolean) {
-            val whole = synchronized(lock) { prepared.toByteArray().also { prepared.reset() } }
+            val whole = synchronized(lock) { if (device != dev) return; prepared.toByteArray().also { prepared.reset() } }
             if (execute && whole.isNotEmpty()) receive(whole)
             server?.sendResponse(dev, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
         }
@@ -175,7 +196,16 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
         }
     }
 
+    internal fun notifyPacket(packet: ByteArray) {
+        synchronized(lock) { check(queue.size < 512); queue.add(packet) }
+        pump()
+    }
+
     private fun receive(write: ByteArray) {
+        bridge?.let {
+            if (!it.forward(write, synchronized(lock) { mtu })) stop(State.Failed("relay_queue"))
+            return
+        }
         val step = synchronized(lock) { responder.receive(write) }
         send(step.outgoing)
         step.provisioned?.let(::provisioned)
@@ -184,8 +214,10 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
     private fun provisioned(record: MusePairingRecord) = scope.launch {
         when (val checked = PairingCheck.verify(record)) {
             is PairingCheck.Result.Ok -> {
-                val saved = runCatching { context.museHand.pairing.save(checked.record) }.isSuccess
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val saved = runCatching { context.museHand.pairing.saveNew(checked.record) }.getOrDefault(false)
                 send(synchronized(lock) { if (saved) responder.verified(true) else responder.storageFailed() })
+                if (!saved) { delay(LINGER_MS); stop(State.Failed("storage")); return@launch }
                 if (saved) {
                     state.value = State.Paired(checked.vmName)
                     MuseLinkService.instance?.restartLink()
@@ -194,7 +226,7 @@ class BlePairingPeripheral(private val context: Context, sdkToken: String) {
                 }
             }
             else -> {
-                checked.rotated?.let { runCatching { context.museHand.pairing.save(it) } }
+                checked.rotated?.let { runCatching { context.museHand.pairing.saveNew(it) } }
                 send(synchronized(lock) { responder.verified(false) })
             }
         }

@@ -25,13 +25,15 @@ internal class SideStreams {
         }
     }
 
-    private val handlers = ConcurrentHashMap<Long, (MuseServiceFrame) -> Unit>()
+    private class Listener(val onFrame: (MuseServiceFrame) -> Unit, val onClose: () -> Unit)
+
+    private val handlers = ConcurrentHashMap<Long, Listener>()
     private val pending = ConcurrentHashMap<Long, PendingReply>()
 
     fun expectReply(streamId: Long, limit: Int): PendingReply = PendingReply(limit).also { pending[streamId] = it }
 
-    fun listen(streamId: Long, onFrame: (MuseServiceFrame) -> Unit) {
-        handlers[streamId] = onFrame
+    fun listen(streamId: Long, onFrame: (MuseServiceFrame) -> Unit, onClose: () -> Unit = {}) {
+        handlers[streamId] = Listener(onFrame, onClose)
     }
 
     fun forget(streamId: Long) {
@@ -41,7 +43,7 @@ internal class SideStreams {
 
     fun deliver(frame: MuseServiceFrame) {
         val sid = frame.streamId
-        handlers[sid]?.let { it(frame); return }
+        handlers[sid]?.let { it.onFrame(frame); return }
         val waiting = pending[sid] ?: return
         val length = when (val payload = frame.payload) {
             is Payload.Response -> payload.response.body.size
@@ -69,10 +71,13 @@ internal class SideStreams {
         }
     }
 
-    /** The session ended: every waiting request gets null. */
+    /** The session ended: every waiting request gets null and every stream listener is woken. */
     fun closeAll() {
-        pending.values.forEach { it.reply.complete(null) }
+        val waiting = pending.values.toList()
         pending.clear()
+        waiting.forEach { it.reply.complete(null) }
+        val active = handlers.values.toList()
         handlers.clear()
+        active.forEach { runCatching { it.onClose() } }
     }
 }

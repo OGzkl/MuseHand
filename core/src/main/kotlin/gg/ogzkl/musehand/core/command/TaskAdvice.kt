@@ -85,9 +85,7 @@ class TaskAdvice(private val enabled: (String)->Boolean = { true }) {
     private var intent:NoteIntent?=null
     private var sourcePackage:String?=null
     private var collected=emptySet<String>()
-    private var notePackage:String? = null
-    private var noteLines = emptySet<String>()
-    private var noteObservedAt = 0L
+    private val notePersistence = NotePersistence()
     private var unverifiedPlan:String? = null
     private var planTime = 0L
     internal fun adaptive() = enabled("adaptive_list")
@@ -103,17 +101,23 @@ class TaskAdvice(private val enabled: (String)->Boolean = { true }) {
         d?.mark("list_observed_total",collected.size)
         d?.mark("list_overlap_uncertain",gaps>0 || uncertain>0)
     }
-    @Synchronized internal fun note(pkg:String?, text:String, d:InputDiagnostics?,now:Long) {
-        if (!active || pkg==null || !writing || !enabled("task_advice")) return
+    @Synchronized internal fun note(pkg:String?, text:String, d:InputDiagnostics?,now:Long, isTitle:Boolean = false) {
+        if (!active || pkg==null || !enabled("task_advice")) return
+        if (!writing && !notePersistence.isNoteApp(pkg)) return
         val lines=text.take(32000).lineSequence().map { it.trim() }.filter { it.length>=6 }.take(501).toList()
         val numbered=lines.mapNotNull { Regex("""^\s*(\d{1,3})[.、)）:：\s]+(.+)""").matchEntire(it) }
         val ranks=numbered.map { it.groupValues[1].toInt() }
         d?.mark("note_numbered",ranks.size)
         d?.mark("note_count_match",target>0 && ranks==(1..target).toList() &&
             numbered.map { it.groupValues[2].trim() }.distinct().size==target)
-        if (lines.size>=2 && lines.size<=500) {
-            notePackage=pkg;noteObservedAt=now;noteLines=lines.toSet()
-        }
+        notePersistence.recordDraft(pkg, text, now, isTitle)
+        d?.mark("note_stage", notePersistence.stage.wire)
+    }
+
+    @Synchronized internal fun noteSubmitAction(pkg:String?, label:String?, now:Long, d:InputDiagnostics?) {
+        if (!active || !enabled("task_advice")) return
+        notePersistence.recordSubmitAction(pkg, label, now)
+        if (notePersistence.stage != NotePersistence.Stage.NONE) d?.mark("note_stage", notePersistence.stage.wire)
     }
     @Synchronized internal fun result(command:String,body:JsonObject?,pkg:String?,now:Long,d:InputDiagnostics?) {
         if (!active || !enabled("task_advice")) return
@@ -127,16 +131,15 @@ class TaskAdvice(private val enabled: (String)->Boolean = { true }) {
         } else if(command!="phone.screen") unverifiedPlan=null
     }
     @Synchronized internal fun readback(s:ScreenSnapshot,now:Long,d:InputDiagnostics?) {
-        if (!active || noteLines.isEmpty() || s.packageName!=notePackage || now-noteObservedAt !in 0..60000L ||
-            s.protectedContent || s.incomplete || s.keyboardVisible || s.items.any { it.editable || it.password }) return
-        val lines=s.items.filter { it.app==notePackage }.flatMap { it.text.take(32000).lines() }.map { it.trim() }.toSet()
-        if (lines.containsAll(noteLines)) d?.mark("note_content_reobserved",true)
+        if (!active) return
+        notePersistence.observePreEditList(s)
+        notePersistence.verifyScreen(s, now, d)
     }
     @Synchronized fun reset() {
         batches.reset()
         prepared=null;searching=false;submitted=null;submittedPkg=null
         intent=null;sourcePackage=null;collected=emptySet()
-        notePackage=null;noteLines=emptySet();unverifiedPlan=null
+        notePersistence.reset();unverifiedPlan=null
         target=0; explicit=false; rating=false; writing=false; collecting=false; active=false;returning=false
         filters=emptySet(); stage="opening"; cmd=""; clearPage()
     }
@@ -144,11 +147,11 @@ class TaskAdvice(private val enabled: (String)->Boolean = { true }) {
         filterScope="";filterTime=-1L
         scope=""; prior=emptySet(); gaps=0; swipes=0; seen.clear(); lastHint=""
     }
-    @Synchronized fun goal(text:String, count:Int?) {
+    @Synchronized fun goal(text:String, count:Int?, continuing:Boolean = false) {
         active=true
         prepared=null
-        searching=batches.goal(text) || searching
-        submitted=null;submittedPkg=null
+        searching=batches.goal(text, continuing) || searching
+        if (!continuing) { submitted=null;submittedPkg=null }
         goalAt=System.nanoTime()
         target=count ?: target
         NoteIntent.parse(text)?.let { intent=it }

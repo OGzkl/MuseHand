@@ -8,3 +8,5 @@ This product includes software translated from the Muse Gadget SDK
 Copyright (c) Meta Platforms, Inc. and affiliates,
 licensed under the Apache License, Version 2.0.
 The translation follows MuseDive for iPhone's Swift port of the same SDK.
+
+Camera scanner, QR decoding and encrypted Windows import adapted from notef-neighbor/musedive-android commit 0148a2c1783474a28dbc75f65b382bcf4a20e1d9 (Copyright 2026 notef, Apache-2.0). Modified for MuseHand.

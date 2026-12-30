@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [日本語](README.ja.md) · [指令参考](docs/API-REFERENCE.md) · [项目结构](docs/STRUCTURE.md)
 
-**15.12**（版本号 168） · [更新日志](CHANGELOG.md)
+**15.13**（版本号 169） · [更新日志](CHANGELOG.md)
 
 > **从 15.9 升级请先备份。** 15.10 更换正式签名，无法覆盖安装。卸载会清除应用本地数据，请先导出记录，再卸载旧版、安装新版并重新配对和授权。
 
@@ -67,7 +67,9 @@ MuseHand 是为 Muse 设计的 Android 操作助手。它把你的手机连接�
 | 你的设备 | 操作步骤 |
 | --- | --- |
 | Muse 和 MuseHand 在同一部手机上 | 用 USB 连接支持蓝牙的电脑，按 [Windows 中文指南](windows-relay/README.md) 或 [Mac 指南](mac-relay/README.md) 操作。中继方式只在手机上输入 SDK 令牌 |
-| 电脑已安装 Muse Pair | 在 MuseHand 中选择 Mac 或 Windows。在电脑的 Muse Pair 中输入 [SDK 令牌](https://gadgets.muse.ai/settings/sdk-tokens)，到 Muse 的设备设置中添加设备，再用 MuseHand 扫描私密二维码。扫码依赖 Google Play 服务 |
+| 电脑已安装 Muse Pair | 在 MuseHand 中选择 Mac 或 Windows。在电脑的 Muse Pair 中输入 [SDK 令牌](https://gadgets.muse.ai/settings/sdk-tokens)，到 Muse 的设备设置中添加设备，再用 MuseHand 扫描私密二维码。扫码在手机端离线完成，凭证验证需要联网 |
+| Windows 加密配对文件 | 从 Muse Pair 配对页导出 .musedive，在本机选择 Windows → 扫码步骤 → 导入加密文件，键入电脑显示的 8 组解锁码。成功后删除两端副本 |
+| 局域网无线中继（实验性） | 手机与可信 Windows 电脑或备用 Android 手机连接同一局域网，选择「USB、无线中继、蓝牙或配对文件」→「使用无线中继」。[连接步骤](windows-relay/README.md) |
 | 已有这部手机专用的配对文件 | 在配对页选择 JSON 文件。验证成功后删除下载目录里的明文副本。生成方法见[英文指南](README.en.md#pairing-file) |
 | Muse 在另一部手机或平板上 | 可尝试在 MuseHand 中输入 SDK 令牌并开始蓝牙配对，再到另一台设备的 Muse 中添加设备。此方式尚未完成实机验证 |
 

@@ -104,7 +104,7 @@ internal class ActionResults(
     ): JsonObject {
         val payload = LinkedHashMap(fields)
         val settleStart = clock.nowMs()
-        var settled: Boolean
+        var settled: Boolean; var unstableReason: String? = null
         var snap: ScreenSnapshot?
         if (expect != null && !expect.isEmpty() && error == null) {
             val outcome = awaitExpectation(expect)
@@ -168,22 +168,20 @@ internal class ActionResults(
                     payload["stable_read_reused"] = JsonPrimitive(true)
                 } ?: readable()
             }
-            if (snap?.isLoading() == true) settled = false
-        }
+            if (snap?.isLoading() == true) { settled = false; unstableReason = if (splash) "splash" else "loading" }
+        } else if (!settled) unstableReason = "timeout"
         if (deferPackage != null && expect == null && settled && snap != null && error == null) {
             val deferred = PopupPolicy.afterLaunch(phone, clock, deferPackage, snap) {
                 owner().let { it.deferUpdates && !it.paused && !it.guideOnly && !it.blocksAny(phone.visiblePackages() + deferPackage) }
             }
             if (deferred != null) {
                 if (phone.activePackage() != deferPackage) return fail("foreground changed after launch")
-                snap = deferred.snapshot?.let(::filtered)
-                settled = deferred.verified
-                payload.remove("stable_read_reused")
+                snap = deferred.snapshot?.let(::filtered); settled = deferred.verified
+                if (!settled) unstableReason = "popup"; payload.remove("stable_read_reused")
             }
         }
-        if(expect==null && fixedMs==null && error==null && !skipSettle && snap!=null) {
-            val probe=searchProbe(phone,clock,startMs,snap,target,deferPackage,owner,::readable)
-            if(probe!=null) { snap=probe.first; settled=settled && probe.second; payload.remove("stable_read_reused") }
+        if(expect==null && fixedMs==null && error==null && !skipSettle && snap!=null) searchProbe(phone,clock,startMs,snap,target,deferPackage,owner,::readable)?.let { probe ->
+            snap = probe.snap; settled = ActionRecovery.resolveSettledAfterProbe(settled, unstableReason, probe, probe.ownerTouched, phone.diagnostics); payload.remove("stable_read_reused")
         }
         if (expect?.gone != null && (snap == null || !expect.accepts(snap) ||
             (expect.pkg == null && before?.state != null && before.state.pkg != snap.packageName)))
@@ -260,7 +258,7 @@ internal class ActionResults(
         if (snap != null && frames != null) {
             attachToasts(snap, payload, action = true)
             val obsId = if (state != null) frames.observe(snap) else null
-            if (obsId != null) payload["observation_id"] = JsonPrimitive(obsId)
+            if (obsId != null) { payload["observation_id"] = JsonPrimitive(obsId); if (settled && !loading && !snap.incomplete && !snap.protectedContent) phone.diagnostics?.mark("action_screen_reusable", true) }
             if (dsl) {
                 payload["tree_complete"] = JsonPrimitive(!snap.incomplete)
                 attachDsl(snap, payload, response)

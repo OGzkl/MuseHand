@@ -30,7 +30,7 @@ class TextTyper(private val phone: PhoneActions, private val clock: Clock) {
         }
     }
 
-    suspend fun type(start: TextField, text: String, methods: List<TypeMethod>, clear: Boolean): Outcome {
+    suspend fun type(start: TextField, text: String, methods: List<TypeMethod>, clear: Boolean, exactWhole: Boolean = false): Outcome {
         var field = start
         val window = phone.windowId()
         val pkg = phone.activePackage()
@@ -58,9 +58,9 @@ class TextTyper(private val phone: PhoneActions, private val clock: Clock) {
                 continue
             }
             applied = method
-            val after = readBack(field, method, edit, text)
+            val after = readBack(field, method, edit, text, clear, exactWhole)
             if (after == null || !sameWindow() || after.ref != field.ref) return Outcome(method, false, "focus")
-            if (TextInsert.committed(method, edit, text, after)) {
+            if (TextInsert.committed(method, edit, text, after, before = field, clear = clear, exactWhole = exactWhole)) {
                 if (key != null && methods.size > 1) synchronized(preferredFallback) { preferredFallback[key] = method }
                 return Outcome(method, true)
             }
@@ -83,12 +83,19 @@ class TextTyper(private val phone: PhoneActions, private val clock: Clock) {
     }
 
     /** Fields update a moment after the action; wake early on accessibility events before sleeping the full gap. */
-    private suspend fun readBack(field: TextField, method: TypeMethod, edit: TextInsert.Edit, text: String): TextField? {
+    private suspend fun readBack(
+        field: TextField,
+        method: TypeMethod,
+        edit: TextInsert.Edit,
+        text: String,
+        clear: Boolean,
+        exactWhole: Boolean,
+    ): TextField? {
         var last: TextField? = null
         repeat(VERIFY_READS + 1) { attempt ->
             val seen = phone.lastEventMs()
             last = phone.reread(field) ?: return last
-            if (TextInsert.committed(method, edit, text, last)) return last
+            if (TextInsert.committed(method, edit, text, last, before = field, clear = clear, exactWhole = exactWhole)) return last
             if (attempt < VERIFY_READS) phone.awaitChange(clock, seen, VERIFY_GAP_MS)
         }
         return last

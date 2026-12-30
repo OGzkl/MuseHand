@@ -39,9 +39,23 @@ for(let file of process.argv.slice(2)){
  all.push(...events)
 }
 fs.writeFileSync(root+'events.jsonl',all.map(x=>JSON.stringify(x)).join('\n')+'\n')
-csv('attempts',rows)
-const attempts=rows
-rows=[...new Map(rows.map(r=>[r.id,r])).values()]
+// #30: Preserve all attempts across all modes & repeat rounds; deduplicate only exact (batch, job) re-exports.
+const deduped=[]
+const seenBatchJob=new Set()
+const repeatCounters=new Map()
+for(const r of rows){
+  const bj=r.batch+'/'+r.job
+  if(seenBatchJob.has(bj)) continue
+  seenBatchJob.add(bj)
+  const slotKey=[r.id, r.mode??'unknown'].join('/')
+  const rep=(repeatCounters.get(slotKey)??0)+1
+  repeatCounters.set(slotKey, rep)
+  deduped.push({...r, repeat: rep, attempt_key: slotKey+'#'+rep})
+}
+csv('attempts',deduped)
+const attempts=deduped
+// Keep every (scenario id, mode) latest-or-all distinct mode bucket so baseline & candidate modes never overwrite each other.
+rows=[...new Map(deduped.map(r=>[(r.id+'/'+(r.mode??'unknown')+'/'+r.repeat),r])).values()]
 csv('results',rows)
 const stat=x=>{let a=x.filter(Number.isFinite).sort((a,b)=>a-b),p=n=>a[Math.ceil(a.length*n)-1];return {n:a.length,p50:p(.5),p90:p(.9),p95:p(.95),max:p(1)}}
 const agg=a=>({count:a.length,app:a.filter(e=>e.targetApp=='true').length,hits:a.filter(e=>e.keyword=='true').length,tools:a.filter(e=>e.requests>0).length,replied:a.filter(e=>e.replies>0).length,wall:stat(a.map(e=>e.wall_ms)),turn:stat(a.map(e=>e.turn_ms)),...Object.fromEntries(['requests','returns','commands','ok','device_ms','read_ms','settle_ms','bytes','image_bytes','reads'].map(k=>[k,a.reduce((n,r)=>n+r[k],0)]))})

@@ -355,7 +355,10 @@ class AccessibilityPhone(context: Context) : PhoneActions {
         return GlobalKeys.press(s, TextEntry(s, diagnostics), action, field)
     }
 
-    override suspend fun confirmAction(label: String, packageName: String?): Boolean? {
+    override suspend fun confirmAction(label: String, packageName: String?): Boolean? =
+        confirmAction(label, packageName, null)
+
+    override suspend fun confirmAction(label: String, packageName: String?, summary: String?): Boolean? {
         val s = service ?: return false
         val appName = packageName?.let { pkg ->
             runCatching {
@@ -364,7 +367,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
             }.getOrNull()
         } ?: packageName
         val began = SystemClock.uptimeMillis()
-        return try { s.actionGuard.confirm(label, appName) }
+        return try { s.actionGuard.confirm(label, appName, summary) }
         finally { diagnostics.mark("guard_wait_ms", SystemClock.uptimeMillis()-began) }
     }
 

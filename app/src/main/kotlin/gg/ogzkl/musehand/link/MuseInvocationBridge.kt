@@ -21,13 +21,17 @@ internal class MuseInvocationBridge(
         val evalDone = evaluation.invocation(command, params)
         val opId = (params["operation_id"] as? JsonPrimitive)?.content
         val invocationScope = scope
+        val ctx = evalDone as? gg.ogzkl.musehand.core.link.InvocationContext
         val delivery: (Boolean) -> Unit = { sent ->
-            if (!sent && opId != null) {
-                dispatcher.markReplyLost(invocationScope,opId)
-                dispatcher.requireResync()
+            val id = ctx?.operationId ?: opId
+            if (!sent && id != null) {
+                dispatcher.markReplyLost(invocationScope, id)
+                if (ctx == null || ctx.attempted || ctx.terminalState == "attempted_unknown") {
+                    dispatcher.requireResync()
+                }
             }
         }
-        if (evalDone is gg.ogzkl.musehand.core.link.InvocationContext) evalDone.beforeReply(delivery)
+        if (ctx != null) ctx.beforeReply(delivery)
         else { reply, sent ->
             delivery(sent)
             evalDone?.invoke(reply, sent)
@@ -40,10 +44,12 @@ internal class MuseInvocationBridge(
         else dispatcher.handlePaired(scope, command, evaluation.experimentParams(command, params)).also { response ->
             if (command == "phone.read_list" && response["ok"] == JsonPrimitive(true)) {
                 val body = response["payload"] as? JsonObject ?: return@also
-                val cards = body["cards"] as? kotlinx.serialization.json.JsonArray ?: return@also
-                val keys = cards.mapNotNull { ((it as? JsonObject)?.get("item_key") as? JsonPrimitive)?.content }
+                val cards = body["cards"] as? kotlinx.serialization.json.JsonArray
+                val keys = cards?.mapNotNull { ((it as? JsonObject)?.get("item_key") as? JsonPrimitive)?.content }.orEmpty()
                 val source = params["package"].toString() + "/" + body["container"].toString()
-                journal?.collection(source, keys, body["uncertain"] != JsonPrimitive(0) || body["coverage_uncertain"]==JsonPrimitive(true))
+                val uncertain = body["uncertain"] != JsonPrimitive(0) || body["coverage_uncertain"] == JsonPrimitive(true) ||
+                    body["partial"] == JsonPrimitive(true)
+                journal?.collection(source, keys, uncertain)
             }
         }
 }

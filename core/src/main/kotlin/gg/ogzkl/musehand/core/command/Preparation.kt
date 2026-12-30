@@ -53,7 +53,20 @@ class Preparation(
         shadowPredicted = ""
     }
     @Volatile private var lastWarm = 0L
+    private var warmPrepId = ""
+    private var warmCostMs = 0L
+    private var warmHits = 0
+    private var warmExpired = 0
+    private var totalSavedMs = 0L
+    private var totalWastedMs = 0L
     private fun now() = System.nanoTime() / 1_000_000
+    internal fun estimatedNetBenefitMs(expectedSaveMs: Long = 180L): Long {
+        val total = warmHits + warmExpired
+        val hitRate = if (total == 0) 0.5 else warmHits.toDouble() / total
+        val avgCost = if (warmCostMs > 0L) warmCostMs else 65L
+        val waste = if (total > 0) (totalWastedMs / total) else 25L
+        return (expectedSaveMs * hitRate).toLong() - avgCost - waste
+    }
     private fun emit(event: String, type: String, ms: Long = 0) { runCatching { report(event, type, ms) } }
 
     internal fun smartVision(): Boolean =
@@ -105,6 +118,20 @@ class Preparation(
             }
             d?.mark("prediction_result", event)
             emit(event, shadowPredicted)
+            if (warmPrepId.isNotEmpty()) {
+                if (event == "prediction_hit") {
+                    warmHits++
+                    totalSavedMs += 180L
+                    d?.mark("prep_consumed_id", warmPrepId)
+                    emit("prep_consumed", warmPrepId, 180L)
+                } else {
+                    warmExpired++
+                    totalWastedMs += warmCostMs.coerceAtLeast(10L)
+                    d?.mark("prep_expired_id", warmPrepId)
+                    emit("prep_expired", warmPrepId, warmCostMs)
+                }
+                warmPrepId = ""
+            }
             if (!stale && command in tools) {
                 val counts = transitions.getOrPut(context) { mutableMapOf() }
                 counts[command] = (counts[command] ?: 0) + 1
@@ -159,7 +186,14 @@ class Preparation(
         learned?.let { diag?.mark("prediction_confidence_pct",100L*it.value/counts.values.sum()) }
         diag?.mark("prediction_source",if (learned == null) "rule" else "history")
         emit("predicted", shadowPredicted)
-        if (visual && current != PrepMode.SHADOW) requestWarm()
+        if (visual && current != PrepMode.SHADOW) {
+            val net = estimatedNetBenefitMs()
+            diag?.mark("prep_net_benefit_ms", net)
+            if (net >= 0L) requestWarm() else {
+                diag?.mark("prep_skipped_low_benefit", true)
+                emit("prep_skipped_low_benefit", "ocr", net)
+            }
+        }
     }
 
     @Synchronized internal fun finish(ok: Boolean) {
@@ -180,9 +214,14 @@ class Preparation(
                 if (!allowed()) { emit("resource_skip", "ocr"); return@launch }
                 ensureActive()
                 if (serial != ticket || !enabled() || !switches().ocrWarmup) return@launch
+                val prepId = java.util.UUID.randomUUID().toString()
+                warmPrepId = prepId
+                emit("prep_started", prepId, 0L)
                 lastWarm = now()
                 warm()
-                emit(if (serial == ticket) "warm_attempt" else "cancelled", "ocr", now() - start)
+                val elapsed = (now() - start).coerceAtLeast(0L)
+                warmCostMs = if (warmCostMs == 0L) elapsed else (warmCostMs * 3 + elapsed) / 4
+                emit(if (serial == ticket) "warm_attempt" else "cancelled", "ocr", elapsed)
             } catch (_: CancellationException) {
                 emit("cancelled", "ocr", now() - start)
             } catch (_: Exception) {

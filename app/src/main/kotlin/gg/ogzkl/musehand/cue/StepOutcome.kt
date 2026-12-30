@@ -19,53 +19,91 @@ internal enum class TaskEnd(val message: Int) {
     }
 }
 
-/** A later, unrelated success cannot resolve a failed input. Target hashes stay in memory. */
+/**
+ * Business-target failure ledger (#12):
+ * - Separates pre-input rejections (stale ref, focus, ambiguous) from executed-unknown failures.
+ * - Resolves a prior failure ONLY when the same business target receives sufficient evidence.
+ * - Never lets a subsequent ordinary action overwrite an earlier verified milestone.
+ */
 internal class StepOutcome {
-    private val pending = mutableMapOf<Pair<String, Int>, TaskEnd>()
-    private var verified = false
-    private val unmet = mutableSetOf<Pair<String, Int>>()
+    data class FailureRecord(
+        val command: String,
+        val target: String,
+        val deliveryStage: String,
+        val end: TaskEnd,
+    )
+
+    private val pending = mutableMapOf<String, FailureRecord>()
+    private val verifiedTargets = mutableSetOf<String>()
+    private val unmet = mutableSetOf<String>()
     private var progressed = false
     private var recovered = false
 
     val pendingCount get() = pending.size
     val unmetCount get() = unmet.size
+    val hasVerifiedEvidence get() = verifiedTargets.isNotEmpty()
 
     fun reset() {
         pending.clear()
+        verifiedTargets.clear()
         unmet.clear()
-        verified = false
         progressed = false
         recovered = false
     }
 
     fun note(command: String, target: Int, step: gg.ogzkl.musehand.core.command.CommandTrace.Entry?) {
-        val key = command to target
+        val businessTarget = step?.optimization?.get("business_target") ?: "$command|$target"
+        val deliveryStage = step?.optimization?.get("delivery_stage") ?: if (step?.ok == true) "succeeded" else "executed_unknown"
         if (step == null || !step.ok) {
-            pending[key] = TaskEnd.failure(step?.optimization?.get("failure_code") ?: step?.code.orEmpty())
-        } else {
-            progressed = true
-            verified = !step.unverified && (
-                step.optimization["expect_matched"] == "true" ||
-                    (command == "phone.run" && step.goalVerified && step.optimization["plan_verified"] == "true")
-            )
-            if (verified) unmet.remove(key)
-            if (step.optimization["expect_matched"] == "false" || step.optimization["partial"] == "true") unmet.add(key)
-            if ((step.goalVerified || step.recovered) && !step.unverified &&
-                pending[key] == TaskEnd.FAILED) {
-                pending.remove(key)
+            val end = TaskEnd.failure(step?.optimization?.get("failure_code") ?: step?.code.orEmpty())
+            pending[businessTarget] = FailureRecord(command, businessTarget, deliveryStage, end)
+            return
+        }
+        progressed = true
+        val stepVerified = !step.unverified && (
+            step.optimization["expect_matched"] == "true" ||
+                step.optimization["already_satisfied"] == "true" ||
+                (command == "phone.run" && step.goalVerified && step.optimization["plan_verified"] == "true") ||
+                (command == "phone.type" && step.optimization["committed"] == "true" && step.optimization["query_readback"] != "false")
+        )
+        if (stepVerified) {
+            verifiedTargets.add(businessTarget)
+            unmet.remove(businessTarget)
+        }
+        if (step.optimization["expect_matched"] == "false" || step.optimization["partial"] == "true") {
+            unmet.add(businessTarget)
+        }
+
+        // Resolve matching business target failure (or stale-ref pre_input_rejected of same command when retried with fresh ref).
+        val direct = pending[businessTarget]
+        val staleSameCommand = if (direct == null && (stepVerified || step.goalVerified || step.recovered || step.effect.isNotEmpty())) {
+            pending.values.firstOrNull { rec ->
+                rec.command == command && rec.deliveryStage == "pre_input_rejected" &&
+                    (rec.target == businessTarget || rec.target == "$command|generic" || businessTarget == "$command|generic")
+            }
+        } else null
+        val match = direct ?: staleSameCommand
+        if (match != null && match.end == TaskEnd.FAILED && !step.unverified) {
+            val sufficient = if (match.deliveryStage == "pre_input_rejected") {
+                stepVerified || step.goalVerified || step.recovered || step.effect.isNotEmpty()
+            } else {
+                stepVerified || step.goalVerified || step.recovered
+            }
+            if (sufficient) {
+                pending.remove(match.target)
                 recovered = true
             }
         }
     }
 
     fun resolve(ok: Boolean) = when {
-        TaskEnd.BLOCKED in pending.values -> TaskEnd.BLOCKED
-        TaskEnd.TIMEOUT in pending.values -> TaskEnd.TIMEOUT
+        pending.values.any { it.end == TaskEnd.BLOCKED } -> TaskEnd.BLOCKED
+        pending.values.any { it.end == TaskEnd.TIMEOUT } -> TaskEnd.TIMEOUT
         pending.isNotEmpty() && progressed -> TaskEnd.PARTIAL
         pending.isNotEmpty() || !ok -> TaskEnd.FAILED
         unmet.isNotEmpty() -> TaskEnd.PARTIAL
         recovered -> TaskEnd.RECOVERED
-        !verified -> TaskEnd.UNVERIFIED
+        verifiedTargets.isEmpty() -> TaskEnd.UNVERIFIED
         else -> TaskEnd.DONE
     }
 }

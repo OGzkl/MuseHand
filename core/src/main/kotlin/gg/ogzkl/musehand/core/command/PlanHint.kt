@@ -45,7 +45,7 @@ internal class PlanHintWindow(private val clock: Clock) {
         val hint = out["plan_hint"] ?: return
         phone.diagnostics?.mark("hint_kind","known_checks")
         phone.diagnostics?.mark("run_eligible",true)
-        val key = s.packageName to hint
+        val key = "${s.packageName}/${phone.windowId()}/${TreeSignature.structural(s)}" to hint
         val now = clock.nowMs()
         if (previous == key && now - issued in 0L until 12_000L) {
             out.remove("plan_hint")

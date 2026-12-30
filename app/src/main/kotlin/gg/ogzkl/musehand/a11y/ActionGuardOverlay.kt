@@ -33,7 +33,7 @@ internal class ActionGuardOverlay(private val service: PilotAccessibilityService
     @Volatile var active: Boolean = false
         private set
 
-    suspend fun confirm(actionLabel: String, appDisplay: String?): Boolean {
+    suspend fun confirm(actionLabel: String, appDisplay: String?, summary: String? = null): Boolean {
         if (PilotAccessibilityService.current !== service) return false
         val deferred = CompletableDeferred<Boolean>()
         main.post {
@@ -42,7 +42,7 @@ internal class ActionGuardOverlay(private val service: PilotAccessibilityService
                 deferred.complete(false)
                 return@post
             }
-            val card = buildCard(actionLabel, appDisplay, onApprove = { finish(true) }, onCancel = { finish(false) })
+            val card = buildCard(actionLabel, appDisplay, summary, onApprove = { finish(true) }, onCancel = { finish(false) })
             val params = Params(
                 Params.MATCH_PARENT,
                 Params.WRAP_CONTENT,
@@ -94,6 +94,7 @@ internal class ActionGuardOverlay(private val service: PilotAccessibilityService
     private fun buildCard(
         actionLabel: String,
         appDisplay: String?,
+        summary: String?,
         onApprove: () -> Unit,
         onCancel: () -> Unit,
     ): View {
@@ -119,7 +120,8 @@ internal class ActionGuardOverlay(private val service: PilotAccessibilityService
         }
         val detail = TextView(service).apply {
             val target = if (appDisplay.isNullOrBlank()) "「$actionLabel」" else "$appDisplay · 「$actionLabel」"
-            text = "即将点击 $target。请确认内容无误后再放行。"
+            val extra = summary?.takeIf { it.isNotBlank() }?.let { "\n对象摘要：$it" }.orEmpty()
+            text = "即将点击 $target。请确认内容无误后再放行。$extra"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setPadding(0, dp(6), 0, dp(14))

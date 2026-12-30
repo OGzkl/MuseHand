@@ -44,6 +44,7 @@ class TalkController(
     private val onSteer: () -> Unit = invalidate,
     private val prepareListening: suspend () -> Unit = {},
     private val prepareSending: suspend () -> Unit = {},
+    private val onTaskChanged: (Long) -> Unit = {},
 ) {
     private val status = context.museHand.status
     private val recorder = VoiceRecorder(context)
@@ -81,6 +82,7 @@ class TalkController(
         val prompt = gg.ogzkl.musehand.core.muse.Interaction.parse(raw)
         val text = prompt.text.ifBlank { context.getString(R.string.widget_manual) }
         app.journal.reply(prompt)
+        app.journal.stateMachine.onReply(app.journal.currentTaskId, SystemClock.uptimeMillis(), prompt.kind != null)
         app.evaluation.utterance(token,text,true)
         if (prompt.kind != null) app.evaluation.interaction(token,prompt)
         app.chat.add(text)
@@ -92,6 +94,12 @@ class TalkController(
     private fun finishDialogue(id: Int, token: Long, result: String) {
         val app = context.museHand
         val waiting = turns.get() == id && result == "DONE" && app.journal.closeDialogue()
+        app.journal.stateMachine.onDialogueDone(
+            app.journal.currentTaskId,
+            explicitComplete = status.turnComplete.value,
+            quietTurn = status.quietTurn.value,
+            waitingUser = waiting,
+        )
         app.evaluation.complete(token,if (waiting) "WAITING_INPUT" else result)
     }
 
@@ -104,17 +112,20 @@ class TalkController(
         if (message.isEmpty() || !live.isRegistered || app.prefs.policy.value.paused ||
             !app.prefs.agreed.value || status.working.value || turn?.isActive == true ||
             status.talk.value != TalkPhase.IDLE) return false
+        val triggerUptime = SystemClock.uptimeMillis()
+        val triggerElapsed = SystemClock.elapsedRealtime()
         val id = turns.incrementAndGet()
         status.textInFlight.value = true
         status.draft.compareAndSet(draft, "")
         phase(id, TalkPhase.SENDING)
         scope.launch { runCatching { if (turns.get() == id && !app.prefs.policy.value.paused) prepareSending() } }
         val continuing = app.journal.startDialogue()
-        app.journal.goals(message)
+        if (!continuing) onTaskChanged(app.journal.currentTaskId)
+        app.journal.goals(message, continuing)
         app.chat.add(message, mine = true)
         launchTurn(id) {
             var accepted = false
-            val evaluation = app.evaluation.submit(message,continuing)
+            val evaluation = app.evaluation.submit(message, continuing, triggerUptime, triggerElapsed)
             var outcome = "FAILED"
             try {
                 val chat = app.prefs.voiceChat() ?: return@launchTurn tell(R.string.text_failed)
@@ -321,7 +332,9 @@ class TalkController(
         val handoff = opened?.takeIf { it.session === live && it.chat == chat }
         if (handoff == null) opened?.close("session changed")
         status.trace.tasks.submit(android.os.SystemClock.uptimeMillis(), id)
-        val evaluation = app.evaluation.submit(null,app.journal.startDialogue())
+        val voiceContinuing = app.journal.startDialogue()
+        if (!voiceContinuing) onTaskChanged(app.journal.currentTaskId)
+        val evaluation = app.evaluation.submit(null, voiceContinuing, listenStart, SystemClock.elapsedRealtime() - (SystemClock.uptimeMillis() - listenStart))
         app.evaluation.voiceTiming(evaluation,listenStart,listenEnd)
         var result = "INTERRUPTED"
         val outcome = try { awaitTurn { VoiceTurn(
@@ -330,7 +343,7 @@ class TalkController(
             onHeard = heard@{ heard ->
                 if (!valid()) return@heard
                 if (valid()) app.evaluation.utterance(evaluation,heard,false)
-                if (valid()) { app.journal.goals(heard); app.chat.add(heard, mine = true, id = transcriptId) }
+                if (valid()) { app.journal.goals(heard, voiceContinuing); app.chat.add(heard, mine = true, id = transcriptId) }
                 if (turns.get() == id && status.talk.value == TalkPhase.SENDING) phase(id, TalkPhase.THINKING)
             },
             onReply = reply@{ text ->

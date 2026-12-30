@@ -54,47 +54,16 @@ class VoiceTurn(
         val chat: UUID,
         internal val id: Long,
         internal val status: CompletableDeferred<Int>,
+        internal val queue: PreopenQueue,
     ) {
-        private val lock = Any()
-        private val buffered = ArrayList<MuseServiceFrame>()
-        private var sink: ((MuseServiceFrame) -> Unit)? = null
-        @Volatile private var closed = false
-        val isOpen: Boolean get() = !closed
-
-        internal fun deliver(frame: MuseServiceFrame) {
-            val target = synchronized(lock) {
-                if (closed) return
-                when (val p = frame.payload) {
-                    is Payload.Response -> status.complete(p.response.status)
-                    is Payload.Reset -> status.complete(0)
-                    else -> Unit
-                }
-                val s = sink
-                if (s == null) buffered += frame
-                s
-            }
-            target?.invoke(frame)
-        }
-
-        internal fun attach(handler: (MuseServiceFrame) -> Unit): Boolean {
-            val replay = synchronized(lock) {
-                if (closed || sink != null) return false
-                sink = handler
-                buffered.toList().also { buffered.clear() }
-            }
-            replay.forEach(handler)
-            return true
-        }
+        val isOpen: Boolean get() = queue.isOpen && !session.isClosed
+        internal fun deliver(frame: MuseServiceFrame) = queue.deliver(frame)
+        internal fun onSessionClosed() = queue.onSessionClosed()
+        internal fun attach(handler: (MuseServiceFrame) -> Unit, onClose: () -> Unit = {}): Boolean =
+            queue.attach(handler, onClose)
 
         suspend fun close(reason: String = "preopen unused") {
-            val shouldClose = synchronized(lock) {
-                if (closed) false else {
-                    closed = true
-                    buffered.clear()
-                    sink == null
-                }
-            }
-            if (shouldClose) runCatching { session.closeStream(id, reason) }
+            if (queue.closeUnused()) runCatching { session.closeStream(id, reason) }
         }
     }
 
@@ -127,11 +96,22 @@ class VoiceTurn(
         wake.trySend(Unit)
     }
 
+    private fun onStreamClosed(status: CompletableDeferred<Int>) {
+        synchronized(this) {
+            subscribed = false
+            status.complete(0)
+        }
+        wake.trySend(Unit)
+    }
+
     private suspend fun subscribe(chat: UUID): Subscription? {
         val status = CompletableDeferred<Int>()
         val data = """{"session_id":"$chat"}""".encodeToByteArray()
         subscribed = true
-        val id = session.openStream("POST", "/chat/subscribe", data, headers("application/x-ndjson")) { frame ->
+        val id = session.openStream(
+            "POST", "/chat/subscribe", data, headers("application/x-ndjson"),
+            onClose = { onStreamClosed(status) },
+        ) { frame ->
             handleStreamFrame(frame, chat, status)
         } ?: return null
         return Subscription(id, status)
@@ -156,10 +136,13 @@ class VoiceTurn(
         subscribed = true
         milestone("subscription_start")
         var subscription = preopened?.takeIf { it.session === session && it.chat == chat && it.isOpen }?.let { pre ->
-            if (pre.attach { frame -> handleStreamFrame(frame, chat, pre.status) }) {
+            if (pre.attach({ frame -> handleStreamFrame(frame, chat, pre.status) }, { onStreamClosed(pre.status) })) {
                 milestone("preopen_hit")
                 Subscription(pre.id, pre.status)
-            } else null
+            } else {
+                if (pre.queue.overflowed) milestone("preopen_overflow")
+                null
+            }
         } ?: subscribe(chat) ?: run {
             milestone("subscription_failed")
             return Outcome.Failed(Failure.SUBSCRIBE)
@@ -309,24 +292,19 @@ class VoiceTurn(
                 MuseHeader("content-type", "application/json"),
                 MuseHeader("accept", "application/x-ndjson"),
             )
-            var holder: Preopened? = null
-            val early = ArrayList<MuseServiceFrame>()
-            val initLock = Any()
-            val id = session.openStream("POST", "/chat/subscribe", data, hdrs) { frame ->
-                val target = synchronized(initLock) {
-                    val h = holder
-                    if (h == null) early += frame
-                    h
-                }
-                target?.deliver(frame)
+            var overflowed = false
+            val queue = PreopenQueue(status, onOverflow = { overflowed = true })
+            val id = session.openStream(
+                "POST", "/chat/subscribe", data, hdrs,
+                onClose = { queue.onSessionClosed() },
+            ) { frame ->
+                queue.deliver(frame)
             } ?: return null
-            val created = Preopened(session, chat, id, status)
-            val replay = synchronized(initLock) {
-                holder = created
-                early.toList().also { early.clear() }
+            if (overflowed || !queue.isOpen) {
+                runCatching { session.closeStream(id, "preopen overflow") }
+                return null
             }
-            replay.forEach(created::deliver)
-            return created
+            return Preopened(session, chat, id, status, queue)
         }
     }
 }

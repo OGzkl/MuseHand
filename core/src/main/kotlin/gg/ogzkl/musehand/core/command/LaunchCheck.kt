@@ -33,7 +33,32 @@ internal suspend fun verifyLaunch(phone: PhoneActions, clock: Clock, results: Ac
                 "launch_submitted" to JsonPrimitive(true), "next" to JsonPrimitive("read_screen_before_retry")))
         }
     }
+    val fgMs = (clock.nowMs() - start).coerceAtLeast(0L)
+    d?.mark("foreground_reached_ms", fgMs)
     d?.mark("launch_stage", if (reached) "foreground" else "recovered")
-    d?.mark("launch_ms", clock.nowMs() - start)
+    val wantSearch = phone.taskAdvice?.canPrepareSearch() == true
+    if (wantSearch && !owner().paused && !owner().blocksAny(phone.visiblePackages())) {
+        var usableMs: Long? = null
+        for (wait in listOf(0L, 180L, 260L)) {
+            if (wait > 0L) {
+                val seen = phone.lastEventMs()
+                phone.awaitChange(clock, seen, wait)
+            }
+            if (phone.activePackage() != app.packageName || owner().paused) break
+            val snap = results.readable() ?: continue
+            val win = phone.windowId()
+            val ready = !snap.incomplete && !snap.protectedContent && !snap.isLoading() &&
+                snap.packageName == app.packageName &&
+                (SearchRegion.entry(snap, win) != null || snap.items.any { it.text.isNotBlank() || it.editable })
+            if (ready) {
+                usableMs = (clock.nowMs() - start).coerceAtLeast(0L)
+                break
+            }
+        }
+        usableMs?.let { d?.mark("first_usable_target_ms", it) }
+    }
+    val retMs = (clock.nowMs() - start).coerceAtLeast(0L)
+    d?.mark("launch_return_ms", retMs)
+    d?.mark("launch_ms", retMs)
     return null
 }

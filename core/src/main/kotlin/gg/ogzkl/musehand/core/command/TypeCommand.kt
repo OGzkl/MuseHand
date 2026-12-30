@@ -92,8 +92,11 @@ internal class TypeCommand(
                 phone.diagnostics?.mark("focus_requested", true)
             }
         }
-        if(p.has("ref") && key!=null && requestedField!=null && key.valid(phone,clock.nowMs()) &&
-            key.matches(requireNotNull(requestedField))) phone.diagnostics?.mark("prepared_ref",true)
+        val preparedRefHit = p.has("ref") && key!=null && requestedField!=null && key.valid(phone,clock.nowMs()) &&
+            key.matches(requireNotNull(requestedField))
+        if(preparedRefHit) phone.diagnostics?.mark("prepared_ref",true)
+        val directSearchBox = local != null || preparedRefHit ||
+            (requestedField != null && SearchEditGuard.isUniqueSearchBox(shown ?: results.readable(), requestedField, initialWindow))
         val field = (requestedField?.let { awaitReferencedField(it, initialPackage, initialWindow, methods, p.flag("clear") == true) }
             ?: existing)
             ?: return fail("no text field has focus: tap the field first (give x,y or label)", fields + ("stage" to JsonPrimitive("focus")))
@@ -112,14 +115,16 @@ internal class TypeCommand(
             return results.finish(start,before,fields,expect=Expectation.from(p))
         }
         phone.diagnostics?.mark("field_focus",if(requestedField!=null) "matched" else "current")
-        if(local!=null && field.text.isNotEmpty() && field.text!=text && p.flag("clear")!=true)
+        if(directSearchBox && field.text.isNotEmpty() && field.text!=text && p.flag("clear")!=true)
             return fail("search editor already contains text; verify before replacing")
-        val reuse=local!=null && field.text==text
+        val reuse = directSearchBox && !field.password && field.text==text &&
+            phone.reread(field)?.let { !it.password && it.ref==field.ref && it.text==text } == true
         if(local!=null && (phone.touchEpoch()!=local?.touch || phone.windowId()!=initialWindow))
             return fail("search editor changed")
         if(reuse) fields["already_satisfied"]=JsonPrimitive(true)
         if(reuse) phone.diagnostics?.mark("local_skip_write",true)
-        val outcome = if(reuse) TextTyper.Outcome(null,true) else typer.type(field, text, methods, p.flag("clear") == true)
+        val outcome = if(reuse) TextTyper.Outcome(null,true)
+            else typer.type(field, text, methods, p.flag("clear") == true, exactWhole = directSearchBox)
         phone.diagnostics?.mark("field_committed",outcome.committed)
         if(local!=null && outcome.committed) phone.diagnostics?.mark("local_stage","filled")
         fields["method"] = JsonPrimitive(outcome.method?.wire ?: methods.first().wire)
@@ -134,21 +139,36 @@ internal class TypeCommand(
             }
             return results.finish(start, before, fields, error = error)
         }
-        if (!field.password && initialPackage in setOf("com.miui.notes", "com.google.android.keep",
-                "com.huawei.notepad", "com.android.notes", "com.samsung.android.app.notes") &&
+        if (!field.password && NotePersistence().isNoteApp(initialPackage) &&
             phone.activePackage() == initialPackage && phone.windowId() == initialWindow &&
             phone.reread(field)?.let { !it.password && it.ref == field.ref && it.text.contains(text) } == true) {
             phone.diagnostics?.mark("note_readback", true)
-            phone.taskAdvice?.note(initialPackage,text,phone.diagnostics,clock.nowMs())
+            val isTitle = requestedField?.let { r ->
+                r.text.contains("标题", true) || r.placeholder?.contains("标题", true) == true ||
+                    r.resourceId?.contains("title", true) == true
+            } == true
+            phone.taskAdvice?.note(initialPackage, text, phone.diagnostics, clock.nowMs(), isTitle)
         }
         if (p.flag("enter") == true) {
             val current = if(local!=null) LocalSearch(phone,clock).confirmed(requireNotNull(local),text) else phone.reread(field)
-            val queryMatches=current!=null && !field.password && !current.password && current.ref==field.ref &&
-                current.text==text && phone.activePackage()==initialPackage && phone.windowId()==initialWindow
+            val expectedAfter = if (directSearchBox || p.flag("clear") == true) text else TextInsert.apply(field, text, false).value
+            val (matched, normalized) = if (current != null && !field.password && !current.password)
+                SearchEditGuard.matchesExpected(current.text, expectedAfter, allowSpaceNormalization = true)
+                else (false to false)
+            val sameTarget = current != null && phone.activePackage()==initialPackage && phone.windowId()==initialWindow &&
+                (field.ref==null || current.ref==field.ref)
+            val queryMatches = sameTarget && (matched || field.password)
             phone.diagnostics?.mark("query_readback",queryMatches)
-            val via = current?.takeIf { phone.activePackage()==initialPackage && phone.windowId()==initialWindow &&
-                (field.ref==null || it.ref==field.ref) }?.let { phone.enter(it) }
-            if(via!=null && queryMatches) phone.taskAdvice?.committedQuery(initialPackage,text,clock.nowMs())
+            if (normalized) phone.diagnostics?.mark("query_readback_normalized", true)
+            if (!queryMatches) {
+                if(local!=null) phone.diagnostics?.mark("local_stage","submit_blocked")
+                fields["enter_sent"] = JsonPrimitive(false)
+                fields["stage"] = JsonPrimitive("verify_before_enter")
+                return results.finish(start, before, fields,
+                    error = "text readback did not match expected value; enter skipped, verify field before submitting")
+            }
+            val via = current?.takeIf { sameTarget }?.let { phone.enter(it) }
+            if(via!=null && matched) phone.taskAdvice?.committedQuery(initialPackage,text,clock.nowMs())
             if(local!=null) phone.diagnostics?.mark("local_stage",if(via!=null) "submitted" else "submit_blocked")
             fields["enter_sent"] = JsonPrimitive(via != null)
             if (via == null) {

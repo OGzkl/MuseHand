@@ -60,9 +60,29 @@ object TextInsert {
     fun canRewrite(field: TextField): Boolean = !field.password || field.text.isEmpty()
 
     /** Whether the field reads back what was typed. Password fields only show their length. */
-    fun committed(method: TypeMethod, expected: Edit, typed: String, after: TextField): Boolean = when {
+    fun committed(method: TypeMethod, expected: Edit, typed: String, after: TextField): Boolean =
+        committed(method, expected, typed, after, before = null, clear = false, exactWhole = false)
+
+    /**
+     * Strict readback verification:
+     * - Search fields (`exactWhole=true`) and `clear=true` require full expected value equality (or
+     *   explainable whitespace normalization) across SET_TEXT, PASTE and IME.
+     * - Regular non-clear PASTE/IME edits verify against [before] text & selection delta rather than
+     *   loose `contains(typed)`, preventing false positives when [before] already contained [typed].
+     */
+    fun committed(
+        method: TypeMethod,
+        expected: Edit,
+        typed: String,
+        after: TextField,
+        before: TextField?,
+        clear: Boolean,
+        exactWhole: Boolean,
+    ): Boolean = when {
         after.password -> after.text.isEmpty() || after.text.length >= expected.value.length
+        exactWhole || clear -> SearchEditGuard.matchesExpected(after.text, expected.value, allowSpaceNormalization = method != TypeMethod.SET_TEXT).first
         method == TypeMethod.SET_TEXT -> after.text == expected.value
-        else -> after.text.contains(typed)
+        before != null -> SearchEditGuard.verifiedDelta(before, expected, typed, after, clear = false)
+        else -> after.text == expected.value || after.text.contains(typed)
     }
 }

@@ -20,7 +20,7 @@ data class RunReport(
         NO_EFFECT("noEffect"), NOTHING_CHECKED("nothingChecked"), UNEXPECTED_APP_SWITCH("unexpectedAppSwitch"),
     }
 
-    data class StepResult(val index: Int, val reason: Reason, val ms: Long)
+    data class StepResult(val index: Int, val reason: Reason, val ms: Long, val skipped: Boolean = false, val detail: String? = null)
 
     /** The error Muse gets for a run that was not verified; null for a verified one. [total] is the step count. */
     fun failureText(total: Int, stoppedByOwner: Boolean = false): String? {

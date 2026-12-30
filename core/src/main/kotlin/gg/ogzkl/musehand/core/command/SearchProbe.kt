@@ -1,8 +1,19 @@
 package gg.ogzkl.musehand.core.command
 
+internal data class SearchProbeResult(
+    val snap: ScreenSnapshot?,
+    val stable: Boolean,
+    val focusedReady: Boolean,
+    val sameWindowSafe: Boolean,
+    val ownerTouched: Boolean,
+) {
+    val first: ScreenSnapshot? get() = snap
+    val second: Boolean get() = stable
+}
+
 /** One read-only recheck of a transitioning search page, within the action settle budget. */
 internal suspend fun searchProbe(phone:PhoneActions,clock:Clock,start:Long,s:ScreenSnapshot,
-    target:ScreenItem?,launch:String?,owner:()->OwnerPolicy,read:suspend ()->ScreenSnapshot?):Pair<ScreenSnapshot?,Boolean>? {
+    target:ScreenItem?,launch:String?,owner:()->OwnerPolicy,read:suspend ()->ScreenSnapshot?):SearchProbeResult? {
     if(phone.taskAdvice?.canPrepareSearch()!=true || phone.strictFreshness) return null
     val pkg=launch ?: target?.takeIf(SearchRegion::header)?.app ?: return null
     val touch=phone.touchEpoch()
@@ -24,7 +35,7 @@ internal suspend fun searchProbe(phone:PhoneActions,clock:Clock,start:Long,s:Scr
         phone.lastEventMs()<=start) { d?.mark("search_probe","slow_tree"); return null }
     val event=phone.lastEventMs()
     phone.awaitChange(clock,event,budget)
-    if(!allowed()) return null to false
+    if(!allowed()) return SearchProbeResult(null, false, false, false, phone.touchEpoch() != touch)
     if(event==phone.lastEventMs() && phone.diagnostics?.snapshot()?.containsKey("tree_remote_ms")==true) {
         d?.mark("search_probe","remote_unchanged")
         return null
@@ -33,11 +44,15 @@ internal suspend fun searchProbe(phone:PhoneActions,clock:Clock,start:Long,s:Scr
     val window=phone.windowId()
     val fresh=read()
     d?.mark("search_probe_ms",clock.nowMs()-began)
-    if(!allowed() || fresh?.packageName!=pkg) return null to false
+    if(!allowed() || fresh?.packageName!=pkg) return SearchProbeResult(null, false, false, false, phone.touchEpoch() != touch)
+    val safe = !fresh.protectedContent && !ScreenSafety.risky(fresh.items) &&
+        !ScreenSafety.privateWindow(fresh.visiblePackages, fresh.packageName) &&
+        fresh.items.none { it.password || it.dialogPart != null || it.guardedClick } && !SearchRegion.rating(fresh)
     val ready=SearchRegion.entry(fresh,window)
-    val stable=window>=0 && window==phone.windowId() && before==phone.lastEventMs() &&
+    val focusedReady = ready?.editable == true && ready.focused
+    val stable=safe && window>=0 && window==phone.windowId() && before==phone.lastEventMs() &&
         !fresh.isLoading() && !fresh.incomplete && !fresh.visualFallbackSuggested &&
-        (launch!=null || ready?.editable==true && ready.focused)
+        (launch!=null || focusedReady)
     d?.mark("search_probe",when { !stable -> "unstable";ready==null -> "no_entry";else -> "refreshed" })
-    return fresh to stable
+    return SearchProbeResult(fresh, stable, focusedReady, safe && window>=0 && window==phone.windowId(), phone.touchEpoch() != touch)
 }

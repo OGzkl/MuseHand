@@ -1,8 +1,8 @@
 # MuseHand for Android
 
-**15.12 · versionCode 168** · [Changelog](CHANGELOG.md)
+**15.13 · versionCode 169** · [Changelog](CHANGELOG.md)
 
-> **Back up before upgrading from 15.9.** The signing certificate changed in 15.10. Export your records first because uninstalling clears local app data. Uninstall 15.9, install 15.12, then pair again and grant permissions.
+> **Back up before upgrading from 15.9.** The signing certificate changed in 15.10. Export your records first because uninstalling clears local app data. Uninstall 15.9, install 15.13, then pair again and grant permissions.
 
 Full narration numbers every reported step and keeps repeated actions in order. A new request, a pause, a stop or a mode change clears the queue.
 
@@ -90,7 +90,7 @@ New voice requests share one dedicated Muse side chat on this installation. Rest
 
 1. Choose Mac or Windows in MuseHand. On your computer open Muse Pair for [Mac](https://museearth.ai/download/muse-pair) or [Windows](https://museearth.ai/download/muse-pair-windows) with Bluetooth enabled.
 2. Enter your [SDK token](https://gadgets.muse.ai/settings/sdk-tokens) in Muse Pair. In Muse → Settings → Devices, add the device shown by Muse Pair.
-3. Scan the private code in MuseHand with Google Play services. Never share or capture it. Android hardware verification is pending.
+3. Scan the private code in MuseHand with the built-in offline scanner. Windows users can also import a .musedive file if Muse Pair offers encrypted export. Internet access is required for verification. Never share or capture it. Android hardware verification is pending.
 
 For the following methods choose **USB, Bluetooth or pairing file**.
 

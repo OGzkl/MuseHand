@@ -5,6 +5,7 @@ import kotlinx.serialization.json.*
 /** Only the user's task may supply an argument. UI strings never become executable input. */
 internal class BatchAdvice {
     private var query:String?=null
+    private var querySource:String?=null
     private var note=false
     private var values:Pair<String,String>?=null
     private var offered=""
@@ -13,26 +14,55 @@ internal class BatchAdvice {
     private var scope=""
     private var priorRole:String?=null
     private var retryPending=false
-    fun retry() { if(offered.endsWith("/same_page") || offered.endsWith("/cross_page")) { offered="";retryPending=true } }
-    fun reset() { values=null;query=null;note=false;submitted=null;scope="";retryPending=false;offered="";issued=0L }
-    fun goal(text:String):Boolean {
-        reset()
+    fun retry() { if(offered.contains("/same_page/") || offered.contains("/cross_page/")) { offered="";retryPending=true } }
+    fun reset() { values=null;query=null;querySource=null;note=false;submitted=null;scope="";retryPending=false;offered="";issued=0L }
+    fun currentQuery(): String? = query
+    fun goal(text:String, continuing:Boolean = false):Boolean {
+        if(!continuing) reset()
         if(text.length>2048) return false
-        val task=text
-        note=Regex("笔记|备忘录|notes?",RegexOption.IGNORE_CASE).containsMatchIn(task)
+        val task=text.trim()
+        if(Regex("笔记|备忘录|notes?",RegexOption.IGNORE_CASE).containsMatchIn(task)) note=true
         if(note && !unsafe.containsMatchIn(task)) {
             val pair=Regex("""标题[：:]\s*([^，,\n]{1,80})[，,\n]\s*正文[：:]\s*([^\r\n]{1,1800})$""").find(task)
             if(pair!=null && !task.contains('\n') && !task.contains('\r')) values=pair.groupValues[1].trim() to pair.groupValues[2]
         }
-        val match=verb.find(task) ?: return false
-        val tail=task.substring(match.range.last+1).trim().removePrefix("一下").trim()
-        val title=tail.replaceFirst(Regex("^(?:电影|电视剧|纪录片|歌曲|小说)(?=.{2,}的(?:介绍|剧情简介)|[《“])"),"").trim()
-        val value=quoted.find(title)?.groupValues?.get(1) ?: named.matchEntire(title)?.groupValues?.get(1)
-        if(value!=null && !unsafe.containsMatchIn(task) && !value.contains("以及") &&
-            !value.contains("然后") && !value.contains("或者") && value.none { it.code<32 })
-            query=value.trim().takeIf { it.length in 2..36 && it.any(Char::isLetter) }
+        val match=verb.find(task) ?: return query != null
+        if(unsafe.containsMatchIn(task)) {
+            if(!continuing) { query=null; querySource=null }
+            return false
+        }
+        val tail=task.substring(match.range.last+1).trim().removePrefix("一下").removePrefix("一搜").trim()
+        val title=tail.replaceFirst(Regex("^(?:电影|电视剧|纪录片|歌曲|小说)(?=.{2,}的(?:介绍|剧情简介)|[《“\"])"),"").trim()
+        val extracted = extractExplicitQuery(title)
+        if(extracted != null) {
+            query = extracted
+            querySource = "user_goal"
+            submitted = null
+        }
         return true
     }
+
+    private fun extractExplicitQuery(title: String): String? {
+        if (title.isEmpty()) return null
+        val fromQuote = quoted.find(title)?.groupValues?.get(1)
+        val fromNamed = if (fromQuote == null) named.matchEntire(title)?.groupValues?.get(1) else null
+        val fromBare = if (fromQuote == null && fromNamed == null) {
+            val clipped = bareTailStop.split(title, limit = 2).first().trim()
+                .trim('"', '\'', '“', '”', '《', '》', '。', '！', '？', '?', '!', ',', '，', ';', '；')
+            if (clipped.isNotEmpty() && !multiTarget.containsMatchIn(clipped) &&
+                !genericWord.matches(clipped) && !vagueBare.containsMatchIn(clipped)) clipped else null
+        } else null
+        val raw = (fromQuote ?: fromNamed ?: fromBare)?.trim() ?: return null
+        if (raw.length !in 2..36 || !raw.any(Char::isLetterOrDigit)) return null
+        if (raw.none(Char::isLetter)) return null
+        if (raw.any { it.code < 32 }) return null
+        if (multiTarget.containsMatchIn(raw)) return null
+        return raw
+    }
+
+    private fun paramDigest(value: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(12)
 
     fun offer(s:ScreenSnapshot,state:String?,out:MutableMap<String,JsonElement>,phone:PhoneActions,
               now:Long,search:Boolean):Boolean {
@@ -73,7 +103,7 @@ internal class BatchAdvice {
                         put("action","fill");put("label",label);put("text",text)
                     })
                 }
-                return recommend(fills,"form_fill","${s.packageName}/$window/form",now,out,d)
+                return recommend(fills,"form_fill","${s.packageName}/$window/form/${paramDigest(fields.first + "|" + fields.second)}",now,out,d)
             }
             val labelKey="$current/labels"
             if(offered==labelKey && now-issued in 0..11999) { d?.mark("batch_skip","cooldown");return true }
@@ -101,7 +131,7 @@ internal class BatchAdvice {
         val word=query ?: return skip("query_uncertain")
         if(s.items.any { it.editable && it!=bar }) return skip("other_editor")
         if(s.items.any { it.editable && it.password }) return skip("unsafe_argument")
-        val key="${s.packageName}/$window/$stage"
+        val key="${s.packageName}/$window/$stage/${paramDigest(word)}"
         if(key==offered && now-issued in 0..11999) return skip("cooldown")
         val plan=buildJsonArray {
             add(buildJsonObject { put("action","fill");put("label","search box");put("text",word) })
@@ -109,28 +139,35 @@ internal class BatchAdvice {
             add(buildJsonObject { put("action","see");put("label",word) })
         }
         if(retryPending) { d?.mark("batch_retry",true);retryPending=false }
-        return recommend(plan,"search_fill",key,now,out,d)
+        return recommend(plan,"search_fill",key,now,out,d,paramDigest(word))
     }
-    private fun recommend(plan:JsonArray,kind:String,key:String,now:Long,out:MutableMap<String,JsonElement>,d:InputDiagnostics?):Boolean {
+    private fun recommend(plan:JsonArray,kind:String,key:String,now:Long,out:MutableMap<String,JsonElement>,d:InputDiagnostics?,digest:String = ""):Boolean {
         if(key==offered && now-issued in 0..11999) { d?.mark("batch_skip","cooldown");return true }
-        val encoded=if(kind=="form_fill" || key.endsWith("/same_page")) buildJsonObject { put("mode","static");put("steps",plan) }.toString() else plan.toString()
+        val samePage = key.contains("/same_page/")
+        val encoded=if(kind=="form_fill" || samePage) buildJsonObject { put("mode","static");put("steps",plan) }.toString() else plan.toString()
         if(runCatching { parseDevicePlan(encoded) }.isFailure) { d?.mark("batch_skip","invalid");return false }
         offered=key;issued=now
         out["plan_hint"]=buildJsonObject {
             put("command","phone.run");put("only_if_requested",true);put("plan",encoded)
             put("actions",if(kind=="search_fill") "fill,enter,see" else "fill,fill")
             put("use_when","goal and values match; run once instead of separate calls")
-            if(key.endsWith("/same_page")) put("separate_tap_required",false)
+            if(samePage) put("separate_tap_required",false)
+            if(digest.isNotEmpty()) put("param_digest",digest)
         }
         d?.mark("run_eligible",true)
         d?.mark("hint_kind",kind)
-        d?.mark("argument_source","user_goal")
+        if(digest.isNotEmpty()) d?.mark("hint_param_digest",digest)
+        d?.mark("argument_source",querySource ?: "user_goal")
         return true
     }
     private companion object {
-        val verb=Regex("搜索|搜一下|搜一搜|帮我搜|找到|帮我找|查找|查一下|search for|search|検索",RegexOption.IGNORE_CASE)
+        val verb=Regex("帮我搜索|帮我找一下|搜索|搜一下|搜一搜|帮我搜|找到|帮我找|查找|查一下|search for|search|検索",RegexOption.IGNORE_CASE)
+        val vagueBare=Regex("^(?:一些|几个|几部|几条|好看的|好听的|好玩的|推荐的|热门的|附近的|最新的|便宜的|最好的|高分的|什么|哪些)")
         val quoted=Regex("""^[《“"]([^》”"]{2,36})[》”"]""")
         val named=Regex("""^([\p{L}\p{N}· ]{2,36}?)(?:电影的介绍|的电影介绍|的剧情简介|的歌|这部电影|的介绍)(?:放到|写入|保存|记录|，|,|$).*""")
-        val unsafe=Regex("不要|不想|别搜|密码|验证码|身份证|银行卡|不要提交|do not|don't",RegexOption.IGNORE_CASE)
+        val bareTailStop=Regex("""(?:放到|写入|保存|记录|看看|查看|并且|并把|然后|再把|，|,|。|;|；|\s+and\s+|\s+then\s+)""",RegexOption.IGNORE_CASE)
+        val multiTarget=Regex("""(?:以及|或者|还有|分别|多个|两个|顺便|\s+or\s+|、|/|&)""",RegexOption.IGNORE_CASE)
+        val genericWord=Regex("""^(?:电影|视频|东西|内容|结果|信息|资料|推荐|榜单|页面|商品|价格|路线|这个|那个)$""")
+        val unsafe=Regex("不要|不想|别搜|别查|无需搜|密码|验证码|身份证|银行卡|不要提交|do not|don't",RegexOption.IGNORE_CASE)
     }
 }

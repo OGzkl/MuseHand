@@ -71,6 +71,13 @@ namespace MuseHand {
             return new byte[] { (byte)(bytes.Length >> 8), (byte)bytes.Length }.Concat(bytes).ToArray();
         }
         static void Protocol() {
+            Test("LAN invitation validates version, private IPv4, port and both secrets", () => {
+                string code = "MH1:192.168.0.7:4000:" + new string('1',32) + ":" + new string('2',32);
+                Check(Lan.Parse(code)[1]=="192.168.0.7");
+                foreach (var bad in new[]{code.Substring(1),code.Replace("192.168","8.8"),
+                    code.Replace("4000","22"),code.Substring(0,code.Length-1)})
+                    Expect<InvalidDataException>(() => Lan.Parse(bad));
+            });
             Test("MD01 only, empty wait, bad and partial greetings", () => {
                 Check(Wire.Hello(new Split(Encoding.ASCII.GetBytes("MD01"))));
                 Check(!Wire.Hello(new Split(new byte[0])));

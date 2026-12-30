@@ -15,7 +15,10 @@ if (!$WinMD) {
     $WinMD = Get-Item "${env:ProgramFiles(x86)}\Windows Kits\10\UnionMetadata\10.*\Windows.winmd" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
 if (!$WinMD) { throw "Install Windows 10/11 SDK or pass -WinMD with the path to Windows.winmd." }
-$refs += "/r:$WinMD"
+if (Test-Path -LiteralPath $WinMD -PathType Container) {
+    $refs += "/r:$WinMD\Windows.WinMD"
+    $refs += @("FoundationContract", "UniversalApiContract") | ForEach-Object { "/r:$WinMD\Windows.Foundation.$_.winmd" }
+} else { $refs += "/r:$WinMD" }
 $src = (Get-ChildItem "$PSScriptRoot\src\*.cs").FullName
 $out = "$PSScriptRoot\bin"
 New-Item -ItemType Directory -Force $out | Out-Null

@@ -38,12 +38,14 @@ class PhoneDispatcher(
     private val steeringVersion = java.util.concurrent.atomic.AtomicLong(0L)
     private val steered = java.util.concurrent.atomic.AtomicBoolean(false)
     private var steeringAtStart = 0L; private var touchAtStart = 0L; private var lastScreen: ScreenSnapshot? = null
-    private var hadImage = false; private var lastScope: String? = null
+    private var hadImage = false; private val isolation = SessionIsolation()
 
     fun steeringRevision(): Long = steeringVersion.get()
     fun markReplyLost(scope: String, operationId: String) = operations.markReplyLost(scope, operationId)
     fun requireResync() { preparation?.cancel(); pendingSync.set(true) }
     fun steer() { steeringVersion.incrementAndGet(); steered.set(true); requireResync(); stopAll() }
+    fun onTaskChanged(taskId: Long) { if (isolation.onTask(taskId)) { preparation?.cancel(); reads.reset(); resetObservations() } }
+    fun onConnectionChanged(gen: Long) { if (isolation.onConnection(gen) && operations.hasUncertainMutations(isolation.lastScope)) requireResync() }
 
     private fun checkTouch() { if (device.touchEpoch() != touchAtStart) throw HumanRequired("owner_touch") }
 
@@ -93,6 +95,7 @@ class PhoneDispatcher(
         (device as? PageObserver)?.inputStarting()
         device.controlLight(true)
         entry.attempted = true
+        gg.ogzkl.musehand.core.link.InvocationContext.current.get()?.attempted = true
     }
     private val phone: PhoneActions = object : CheckedInputs(device, ::beforeInput) {
         override suspend fun tap(x: Double, y: Double, kind: TapKind, target: ScreenItem?): String? {
@@ -106,9 +109,9 @@ class PhoneDispatcher(
             }
             val yellow = if (snap != null) ScreenSafety.yellowAction(target) else null
             if (yellow != null && snap != null) {
-                when (device.confirmAction(yellow, snap.packageName)) {
+                when (ConfirmSnapshot.confirmAndVerify(device, yellow, snap, target) { epoch == gate.generation && !owner().paused }) {
                     false -> throw OwnerDeclined(yellow)
-                    true -> { touchAtStart = device.touchEpoch(); if (epoch != gate.generation || owner().paused || device.activePackage() != snap.packageName) throw InputStopped(); inspected = stamp() }
+                    true -> { touchAtStart = device.touchEpoch(); inspected = stamp() }
                     null -> Unit
                 }
             }
@@ -202,12 +205,9 @@ class PhoneDispatcher(
         lastScreen = null
         active = op; device.diagnostics?.reset(generation)
         device.taskAdvice?.begin(command,device.diagnostics,params)
-        if (lastScope != scope || pendingSync.get()) reads.reset()
-        if (lastScope != scope) {
-            preparation?.cancel()
-            resetObservations()
-            lastScope = scope
-        }
+        val scopeChanged = isolation.observeScope(scope)
+        if (scopeChanged || pendingSync.get()) reads.reset()
+        if (scopeChanged) { preparation?.cancel(); resetObservations() }
         preparation?.arrive(command,device.diagnostics,generation,touchAtStart)
         foldCache = ScreenText.FoldCache(preparation?.textCacheEnabled() ?: true)
         results.foldCache = foldCache
@@ -267,7 +267,7 @@ class PhoneDispatcher(
                 history.clear()
                 conflict.result()
             } catch (_: StalePage) {
-                fail("stale observation; read screen again")
+                ActionRecovery.staleObservationReply(this.phone, clock, owner, frames, results)
             } catch (_: InputStopped) {
                 fail("input stopped by owner or session change")
             }

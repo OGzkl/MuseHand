@@ -62,7 +62,7 @@ class WorkCue {
         if (complete && evidenceComplete && verified && end.second && phase==TalkPhase.IDLE && after>=0.5)
             return finish(true)
         if (verified && evidenceComplete && quietTurn && end.second && phase==TalkPhase.IDLE &&
-            after >= (if (readOnly) 3.0 else 3.5) && (reply==null || time-reply>=REPLY_GRACE_S)) return finish(true)
+            after >= (if (readOnly) 1.2 else 1.6) && (reply==null || time-reply>=0.6)) return finish(true)
         if (readOnly && end.second && reply != null && (complete || quietTurn)) {
             val grace = when {
                 complete -> 0.0

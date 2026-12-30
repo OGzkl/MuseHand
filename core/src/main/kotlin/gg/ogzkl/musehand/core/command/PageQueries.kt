@@ -78,6 +78,15 @@ internal class PageQueries(private val phone: PhoneActions, private val clock: C
 
     suspend fun readList(p: Params): JsonObject = CollectionReader(phone,clock,owner).read(p)
 
+    /** Detailed cross-screen overlap result preserving unknown new prefixes (#15). */
+    data class OverlapResult(
+        val skip: Int,
+        val matched: Int,
+        val stickySkipped: Int,
+        val unknownPrefix: Int,
+        val uncertain: Boolean,
+    )
+
     companion object {
         // Ignore a small recurring animation, but never hide motion spreading across the page.
         fun visuallyQuiet(first: IntArray?, last: IntArray?, current: IntArray): Boolean {
@@ -95,17 +104,27 @@ internal class PageQueries(private val phone: PhoneActions, private val clock: C
             return allRevert
         }
 
-        /** Prefer a unique contiguous suffix. One sticky leading header may precede a two-row match. */
-        fun overlap(old: List<String>, next: List<String>): Int? {
+        /**
+         * Analyzes suffix-to-prefix overlap between [old] and [next]:
+         * - Only skips leading rows (`skip >= 1`) when sticky-header identity is proven.
+         * - If an unknown prefix precedes a 2+ row suffix match (e.g. `[A,B,C] -> [X,B,C,D]`),
+         *   NEVER drops `X`: preserves `unknownPrefix` as candidates and marks `uncertain = true`.
+         */
+        fun analyzeOverlap(
+            old: List<String>,
+            next: List<String>,
+            stickyHeaders: Set<String> = emptySet(),
+        ): OverlapResult? {
+            var unknownPrefixFallback: OverlapResult? = null
             for (skip in 0..minOf(3, next.size)) {
-                if (skip > 1) {
-                    if (old.size < skip) continue
-                    var headSame = true
-                    for (k in 0 until skip) if (old[k] != next[k]) { headSame = false; break }
-                    if (!headSame) continue
-                }
+                val provenSticky = skip == 0 || (
+                    (old.size >= skip && (0 until skip).all { k -> old[k] == next[k] }) ||
+                        (0 until skip).all { k -> next[k] in stickyHeaders }
+                    )
                 val minN = if (skip == 0) 1 else 2
-                val maxN = minOf(old.size - if (skip > 1) skip else 0, next.size - skip)
+                val oldHeadGuard = if (skip >= 1 && old.size >= skip && (0 until skip).all { k -> old[k] == next[k] }) skip else 0
+                val maxN = minOf(old.size - oldHeadGuard, next.size - skip)
+                if (maxN < minN) continue
                 var matched = -1
                 var matchCount = 0
                 for (n in minN..maxN) {
@@ -128,9 +147,31 @@ internal class PageQueries(private val phone: PhoneActions, private val clock: C
                     for (s in next) if (s == last && ++nextCount > 1) return null
                     if (oldCount != 1 || nextCount != 1) return null
                 }
-                return matched + skip
+                if (provenSticky) {
+                    return OverlapResult(
+                        skip = matched + skip,
+                        matched = matched,
+                        stickySkipped = skip,
+                        unknownPrefix = 0,
+                        uncertain = false,
+                    )
+                } else if (unknownPrefixFallback == null) {
+                    unknownPrefixFallback = OverlapResult(
+                        skip = 0,
+                        matched = matched,
+                        stickySkipped = 0,
+                        unknownPrefix = skip,
+                        uncertain = true,
+                    )
+                }
             }
-            return null
+            return unknownPrefixFallback
+        }
+
+        /** Prefer a unique contiguous suffix. Leading headers are skipped ONLY when proven sticky. */
+        fun overlap(old: List<String>, next: List<String>): Int? {
+            val res = analyzeOverlap(old, next) ?: return null
+            return if (res.unknownPrefix > 0) null else res.skip
         }
     }
 }

@@ -99,7 +99,8 @@ class MuseLinkService : Service() {
             prepareSending = {
                 scope.launch(Dispatchers.IO) { launcherPrewarm.warmApps() }
                 perception.prepareSending()
-            })
+            },
+            onTaskChanged = { taskId -> dispatcher.onTaskChanged(taskId) })
         work.onProgress = talk::onProgress
         scope.launch {
             combine(app.status.working,app.status.talk,app.status.link,app.prefs.policy,
@@ -310,9 +311,10 @@ class MuseLinkService : Service() {
             connection?.record?.nodeId?.let { app.pairing.portrait.restoreMotion(it, portraitVm) }
         }
         if (state == LinkState.Connected) {
-            app.evaluation.registered()
             val current = connection
             val session = current?.session
+            session?.let { dispatcher.onConnectionChanged(it.connectionGeneration) }
+            app.evaluation.registered()
             if (current != null && session != null && portraitVm.isNotBlank()) {
                 val store = app.pairing.portrait
                 val binding = store.bind(current.record.nodeId, portraitVm)

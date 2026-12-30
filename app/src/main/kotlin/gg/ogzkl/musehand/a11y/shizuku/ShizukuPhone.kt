@@ -36,6 +36,7 @@ class ShizukuPhone(
     private val appContext = context.applicationContext ?: context
     private val prefs get() = (appContext as MuseHandApp).prefs
     private val display = DisplayInfo(appContext)
+    @Volatile private var cachedRemote: Triple<Long, Long, ScreenSnapshot>? = null
 
     override val animationsDisabled: Boolean get() = ShizukuBridge.animationsZeroActive
 
@@ -48,13 +49,27 @@ class ShizukuPhone(
         // Hybrid routing: in-process accessibility read (~18 ms) is faster than cross-process Shizuku JSON (~80 ms)
         // on normal windows; fall back to Shizuku UiAutomation when accessibility is off, empty, or blind to
         // accessibilityDataSensitive subtrees.
+        val localStart = android.os.SystemClock.uptimeMillis()
         val local = if (PilotAccessibilityService.current != null) fallback.snapshot() else null
+        fallback.diagnostics.mark("tree_local_ms", (android.os.SystemClock.uptimeMillis() - localStart).coerceAtLeast(0L))
         if (local?.protectedContent == true) return local
         if (local != null && local.items.isNotEmpty() && (!local.visualFallbackSuggested || local.items.size >= 4)) {
             return local
         }
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        val ev = fallback.lastEventMs()
+        val reused = cachedRemote?.takeIf { (cEv, cAt, cSnap) ->
+            cEv == ev && nowMs - cAt in 0L..120L &&
+                cSnap.packageName == fallback.activePackage() &&
+                (cSnap.activeWindow == null || cSnap.activeWindow == fallback.windowId()) &&
+                !cSnap.protectedContent && !cSnap.incomplete
+        }?.third
+        if (reused != null) {
+            fallback.diagnostics.mark("tree_remote_reused", true)
+            return reused
+        }
         val remote = ShizukuBridge.service(appContext, prefs) ?: return local
-        if(!fallback.diagnostics.usable("tree",android.os.SystemClock.uptimeMillis())) return local
+        if(!fallback.diagnostics.usable("tree", nowMs)) return local
         val shizuku = withContext(Dispatchers.Default) {
             runCatching {
                 val px = display.sizePx()
@@ -69,7 +84,11 @@ class ShizukuPhone(
                 }
             }.getOrNull()
         }
-        fallback.diagnostics.outcome("tree",shizuku!=null,android.os.SystemClock.uptimeMillis())
+        val doneMs = android.os.SystemClock.uptimeMillis()
+        if (shizuku != null && !shizuku.protectedContent && !shizuku.incomplete && ev == fallback.lastEventMs()) {
+            cachedRemote = Triple(ev, doneMs, shizuku)
+        }
+        fallback.diagnostics.outcome("tree", shizuku != null, doneMs)
         return when {
             shizuku == null -> local
             local == null -> shizuku

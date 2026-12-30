@@ -24,7 +24,9 @@ internal object PlanVerification {
             put("reason", JsonPrimitive(report.reason.wire))
             put("failed_step", report.failedStep?.let { JsonPrimitive(it) } ?: JsonNull)
             put("total_steps", JsonPrimitive(plan.steps.size))
-            put("executed_steps", JsonPrimitive(report.steps.count { it.reason == RunReport.Reason.OK }))
+            put("executed_steps", JsonPrimitive(report.steps.count { it.reason == RunReport.Reason.OK && !it.skipped }))
+            val skippedCount = report.steps.count { it.reason == RunReport.Reason.OK && it.skipped }
+            if (skippedCount > 0) put("skipped_steps", JsonPrimitive(skippedCount))
             put("completed_steps", JsonPrimitive(report.failedStep ?: plan.steps.size))
             if (report.reason==RunReport.Reason.LABEL_NOT_FOUND) put("reobserve",buildJsonObject {
                 put("command",JsonPrimitive("phone.screen"))

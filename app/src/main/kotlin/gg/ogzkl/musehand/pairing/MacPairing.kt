@@ -28,63 +28,65 @@ class MacPairing(context: Context) {
         data object Storage : State()
     }
 
-    suspend fun run(token: String, update: (State) -> Unit) {
+    suspend fun run(token: String, invite: ((String) -> Unit)? = null, update: (State) -> Unit) {
         try {
             var reason = "HTTP"
             withTimeout(300_000) {
-                MacPipe().use { pipe ->
-                    // Closing the socket unblocks accept/read even when the owner leaves or cancels.
+                suspend fun exchange(input: java.io.InputStream, output: java.io.OutputStream) {
+                    currentCoroutineContext().ensureActive()
+                    val peer = PairingResponder(PairingResponder.newSession(token, BuildConfig.VERSION_NAME), token)
+                    val result = MacRelay(peer).serve(input, output, {
+                        update(State.Advertising)
+                    }) { record ->
+                        update(State.Checking)
+                        val client = MuseClient.okHttp.newBuilder()
+                            .callTimeout(8, TimeUnit.SECONDS)
+                            .followRedirects(false)
+                            .build()
+                        val http = OkHttpMuseHttp(client) { error ->
+                            // Only fixed categories reach the UI. Never display request values.
+                            reason = when (error) {
+                                is java.net.UnknownHostException -> "DNS"
+                                is javax.net.ssl.SSLException -> "TLS"
+                                is java.io.InterruptedIOException -> "timeout"
+                                is java.net.ConnectException -> "TCP"
+                                else -> "I/O"
+                            }
+                        }
+                        when (val checked = PairingCheck.verify(record, BuildConfig.VERSION_NAME, PairingCheck.retryReads(http))) {
+                            is PairingCheck.Result.NoNetwork -> MacRelay.Result.OFFLINE
+                            is PairingCheck.Result.AuthFailed -> MacRelay.Result.REJECTED
+                            is PairingCheck.Result.Ok -> {
+                                currentCoroutineContext().ensureActive()
+                                if (!runCatching { app.pairing.saveNew(checked.record) }.getOrDefault(false)) {
+                                    MacRelay.Result.STORAGE_ERROR
+                                } else {
+                                    update(State.Paired(checked.vmName))
+                                    MuseLinkService.instance?.restartLink()
+                                    MacRelay.Result.SAVED
+                                }
+                            }
+                        }
+                    }
+                    when (result) {
+                        MacRelay.Result.SAVED -> Unit
+                        MacRelay.Result.REJECTED -> update(State.Rejected)
+                        MacRelay.Result.OFFLINE -> update(State.Offline(reason))
+                        MacRelay.Result.STORAGE_ERROR -> update(State.Storage)
+                    }
+                }
+                if (invite != null) {
+                    LanPairing.host(requireNotNull(LanPairing.address()),invite,::exchange)
+                } else MacPipe().use { pipe ->
                     val closer = launch(start = CoroutineStart.UNDISPATCHED) {
                         try { awaitCancellation() } finally { pipe.close() }
                     }
                     try {
-                        val result = withContext(Dispatchers.IO) {
+                        withContext(Dispatchers.IO) {
                             while (!pipe.acceptShell()) ensureActive()
-                            val peer = PairingResponder(PairingResponder.newSession(token, BuildConfig.VERSION_NAME), token)
-                            val socket = pipe.socket
-                            MacRelay(peer).serve(socket.inputStream, socket.outputStream, {
-                                update(State.Advertising)
-                            }) { record ->
-                                update(State.Checking)
-                                val client = MuseClient.okHttp.newBuilder()
-                                    .callTimeout(8, TimeUnit.SECONDS)
-                                    .followRedirects(false)
-                                    .build()
-                                val http = OkHttpMuseHttp(client) { error ->
-                                    // Only fixed categories reach the UI. Never display request values.
-                                    reason = when (error) {
-                                        is java.net.UnknownHostException -> "DNS"
-                                        is javax.net.ssl.SSLException -> "TLS"
-                                        is java.io.InterruptedIOException -> "timeout"
-                                        is java.net.ConnectException -> "TCP"
-                                        else -> "I/O"
-                                    }
-                                }
-                                when (val checked = PairingCheck.verify(record, BuildConfig.VERSION_NAME, PairingCheck.retryReads(http))) {
-                                    is PairingCheck.Result.NoNetwork -> MacRelay.Result.OFFLINE
-                                    is PairingCheck.Result.AuthFailed -> MacRelay.Result.REJECTED
-                                    is PairingCheck.Result.Ok -> {
-                                        ensureActive()
-                                        if (!runCatching { app.pairing.saveNew(checked.record) }.getOrDefault(false)) {
-                                            MacRelay.Result.STORAGE_ERROR
-                                        } else {
-                                            update(State.Paired(checked.vmName))
-                                            MuseLinkService.instance?.restartLink()
-                                            MacRelay.Result.SAVED
-                                        }
-                                    }
-                                }
-                            }
+                            exchange(pipe.socket.inputStream, pipe.socket.outputStream)
                         }
-                        when (result) {
-                            MacRelay.Result.SAVED -> Unit
-                            MacRelay.Result.REJECTED -> update(State.Rejected)
-                            MacRelay.Result.OFFLINE -> update(State.Offline(reason))
-                            MacRelay.Result.STORAGE_ERROR -> update(State.Storage)
-                        }
-                    } finally {
-                        closer.cancel()
-                    }
+                    } finally { closer.cancel() }
                 }
             }
         } catch (_: TimeoutCancellationException) {

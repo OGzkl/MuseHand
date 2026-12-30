@@ -17,13 +17,46 @@ interface CommandListener {
     object None : CommandListener
 }
 
+/** Stable business target identity independent of ephemeral refs / observation_id (#12). */
+internal fun targetIdentity(command: String, params: JsonObject): String {
+    fun s(k: String) = (params[k] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+    val semantic = listOfNotNull(
+        s("label")?.let { "label:$it" },
+        s("resource_id")?.let { "rid:$it" },
+        s("text")?.let { "text:${it.take(32)}" },
+        s("package")?.let { "pkg:$it" },
+        s("app")?.let { "app:$it" },
+        s("page")?.let { "page:$it" },
+        s("uri")?.let { "uri:${it.take(48)}" },
+        s("direction")?.let { "dir:$it" },
+        s("container")?.let { "ctr:${it.take(32)}" },
+    )
+    if (semantic.isNotEmpty()) return "$command|${semantic.joinToString("|")}"
+    val x = (params["x"] as? JsonPrimitive)?.doubleOrNull?.let { (it / 24.0).toInt() }
+    val y = (params["y"] as? JsonPrimitive)?.doubleOrNull?.let { (it / 24.0).toInt() }
+    if (x != null && y != null) return "$command|pt:$x,$y"
+    return "$command|generic"
+}
+
 /** Pair each admission with its own completion, including timeouts and cancelled queue waits. */
 internal suspend fun CommandListener.tracked(command: String, params: JsonObject,
     run: suspend ((CommandTrace.Entry) -> Unit) -> JsonObject): JsonObject {
-    val target = params.filterKeys { it !in setOf("operation_id", "observation_id", "format") }.hashCode()
+    val businessKey = targetIdentity(command, params)
+    val target = businessKey.hashCode()
     val finish = admit(command, target)
     var entry: CommandTrace.Entry? = null
-    return try { run { entry = it } } finally { finish(entry) }
+    return try { run { entry = it } } finally {
+        val tagged = entry?.let { e ->
+            val delivery = e.optimization["delivery"]
+            val stage = when {
+                e.ok -> "succeeded"
+                delivery == "not_sent" || e.optimization["error_class"] in setOf("stale", "ambiguous", "focus", "not_editable", "missing_observation", "invalid_plan", "missing_argument") -> "pre_input_rejected"
+                else -> "executed_unknown"
+            }
+            e.copy(optimization = e.optimization + mapOf("business_target" to businessKey, "delivery_stage" to stage))
+        }
+        finish(tagged)
+    }
 }
 
 internal class CaptureStats {

@@ -23,6 +23,7 @@ namespace MuseHand {
                 return probe.Clean ? 0 : 6;
             }
             if (!Win.Capable(stop)) { Log("请检查蓝牙开关及低功耗外设支持。"); return 2; }
+            if (mode == "--lan") return Lan.Run(stop, Log);
             bool discover = mode == "--discover" || mode == "--discover-flag";
             bool flag = mode == "--check-flag" || mode == "--discover-flag" || mode == "--pair-flag";
             if (mode == "--check-gatt" || mode == "--check-flag" || mode == "--scan-test" || discover) {
@@ -97,7 +98,7 @@ namespace MuseHand {
                 return 0;
             }
             if (Array.IndexOf(new [] { "--pair", "--pair-flag", "--usb-check", "--check-forward", "--check-gatt", "--scan-test",
-                                     "--check-flag", "--discover", "--discover-flag" }, mode) < 0) {
+                                     "--lan", "--check-flag", "--discover", "--discover-flag" }, mode) < 0) {
                 Log("MuseHand Windows Relay   --pair [--device <codename>] | --usb-check | --check-forward | --check-gatt | --scan-test | --cancel");
                 Log("Discovery only: --discover | --discover-flag | --check-flag    Experimental pairing: --pair-flag");
                 Log("在私密环境使用。Ctrl+C 取消。仅在手机输入令牌。");

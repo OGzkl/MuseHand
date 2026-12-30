@@ -124,12 +124,37 @@ internal class Evaluation(private val context: Context) {
     val report = MutableStateFlow("")
     val lost = AtomicInteger()
     private val worker = ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS, ArrayBlockingQueue(2048))
+    // Dedicated read-only export/query executor so long exports never starve event persistence (#27).
+    private val exportWorker = ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS, ArrayBlockingQueue(64))
+    private val dbFile by lazy { context.noBackupFilesDir.resolve("evaluation.db") }
     private val db by lazy {
-        SQLiteDatabase.openOrCreateDatabase(context.noBackupFilesDir.resolve("evaluation.db"), null).apply {
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).apply {
+            runCatching { enableWriteAheadLogging() }
             execSQL("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,batch INTEGER,version TEXT,at INTEGER,outcome TEXT,verdict INTEGER DEFAULT 0,ms INTEGER DEFAULT 0)")
             execSQL("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,batch INTEGER,job INTEGER,kind TEXT,data TEXT,verified INTEGER,warn INTEGER)")
             execSQL("CREATE INDEX IF NOT EXISTS by_job ON events(job)")
+            execSQL("CREATE INDEX IF NOT EXISTS by_batch_kind ON events(batch, kind)")
+            execSQL("CREATE INDEX IF NOT EXISTS by_job_id ON events(job, id)")
             execSQL("UPDATE jobs SET outcome='INTERRUPTED' WHERE outcome='ACTIVE'")
+        }
+    }
+    private data class PendingInsert(val batch: Long, val ownerJob: Long, val kind: String, val json: String, val verified: Int, val warn: Int)
+    private val writeBuffer = ArrayList<PendingInsert>(32)
+    private fun flushWrites() {
+        if (writeBuffer.isEmpty()) return
+        val batchRows = writeBuffer.toList()
+        writeBuffer.clear()
+        db.beginTransaction()
+        try {
+            for (row in batchRows) {
+                db.execSQL(
+                    "INSERT INTO events(batch,job,kind,data,verified,warn) VALUES(?,?,?,?,?,?)",
+                    arrayOf<Any>(row.batch, row.ownerJob, row.kind, row.json, row.verified, row.warn),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
     private var batch = 0L
@@ -146,6 +171,14 @@ internal class Evaluation(private val context: Context) {
     private var start = 0L
     private var count = 0
     private var droppedAtStart = 0
+    private var jobDroppedStart = 0
+    private var jobOmitted = 0
+    private var jobUnsent = 0
+    private var jobCancelled = 0
+    private var triggerUptimeMs = 0L
+    private var triggerElapsedMs = 0L
+    private var firstValidResultAt = 0L
+    private var lastEvidenceAt = 0L
     private val version = BuildConfig.VERSION_NAME + "-" + BuildConfig.BUILD_TYPE
     private fun enqueue(critical: Boolean = true, block: () -> Unit) {
         if (!critical && worker.queue.remainingCapacity() < 128) {
@@ -169,6 +202,7 @@ internal class Evaluation(private val context: Context) {
     private fun strategy() = if (automatic.value) context.museHand.prefs.dailyPrep.value else mode.value
 
     fun refresh() = enqueue {
+        flushWrites()
         prune()
         val latest = db.rawQuery("SELECT max(batch) FROM events",null).use { it.moveToFirst(); it.getLong(0) }
         val durations = mutableListOf<Long>()
@@ -347,7 +381,16 @@ internal class Evaluation(private val context: Context) {
                 }
                 val entry = JSONObject().put("call",id).put("command",command).put("at_ms",at-start)
                 entry.put("turn",link.turn).put("late",link.job!=job)
-                if (sent != null) entry.put("sent",sent).put("send_ms",link.sendMs).put("reply_bytes",link.replyBytes)
+                if (link.connectionGeneration > 0L) entry.put("conn_gen", link.connectionGeneration)
+                if (sent != null) {
+                    entry.put("sent",sent).put("send_ms",link.sendMs).put("reply_bytes",link.replyBytes)
+                    if (link.sendQueueMs >= 0L) entry.put("send_queue_ms", link.sendQueueMs)
+                    if (link.terminalState.isNotEmpty()) entry.put("terminal_state", link.terminalState)
+                    if (!sent) jobUnsent++
+                    if (link.terminalState == "not_executed" || link.terminalState == "attempted_unknown") jobCancelled++
+                    if (sent && firstValidResultAt == 0L && data["ok"] == kotlinx.serialization.json.JsonPrimitive(true)) firstValidResultAt = at
+                    if (sent && data["ok"] == kotlinx.serialization.json.JsonPrimitive(true)) lastEvidenceAt = at
+                }
                 else entry.put("options",org.json.JSONArray(params.keys.filter { it in setOf("page","package","direction",
                     "container","stop_text","resume_after","timeout_ms","visual_stable","navigation","auto_route","auto_roi","receipt","expect_text","expect_gone",
                     "expect_package","format","skip_duplicate","desired_checked","duration_ms","dismiss_popup","observation_id","ref","since_observation_id","layout","plan") }.sorted()))
@@ -371,7 +414,7 @@ internal class Evaluation(private val context: Context) {
                         entry.put("content",clean)
                     } else entry.put("omitted",true)
                 } else entry.put("omitted",true)
-                if (entry.has("omitted")) omitted++
+                if (entry.has("omitted")) { omitted++; jobOmitted++ }
                 budget.value = "工具正文剩余 ${(32L*1024*1024-detailBytes)/1024} KiB · 省略 $omitted · 丢失 ${lost.get()-droppedAtStart}"
                 event(if (sent==null) "ai_request" else "device_result",entry, ownerJob=link.job)
                 releaseCall()
@@ -520,7 +563,12 @@ internal class Evaluation(private val context: Context) {
     private var turnResult: String? = null
     private var workFailure: String? = null
 
-    fun submit(text: String?, continuing: Boolean = false): Long {
+    fun submit(
+        text: String?,
+        continuing: Boolean = false,
+        triggerUptime: Long = SystemClock.uptimeMillis(),
+        triggerElapsed: Long = SystemClock.elapsedRealtime(),
+    ): Long {
         if (!running.value) return 0L
         val token = serial.incrementAndGet()
         val at = SystemClock.uptimeMillis()
@@ -531,9 +579,14 @@ internal class Evaluation(private val context: Context) {
             openJob(true, digest, continuing)
             turn = token
             turnStart = at
+            triggerUptimeMs = triggerUptime
+            triggerElapsedMs = triggerElapsed
+            firstValidResultAt = 0L
+            lastEvidenceAt = 0L
             readyJob=job
-            readyStart=at
+            readyStart=triggerUptime
             event("requirement", JSONObject().put("at_ms",at-start)
+                .put("trigger_to_queue_ms",(at - triggerUptime).coerceAtLeast(0L))
                 .put("since_reconnect_ms",if(lastReconnectAt>0 && at>=lastReconnectAt) at-lastReconnectAt else null)
                 .put("source",if (text==null) "voice" else "text")
                 .put("content",text?.takeIf { detailedBatch==batch }?.let(ExchangeLog::redact)))
@@ -609,9 +662,12 @@ internal class Evaluation(private val context: Context) {
             aliases.clear()
             budget.value = ""
         }
-        db.execSQL("INSERT INTO jobs(batch,version,at,outcome) VALUES(?,?,?,'ACTIVE')",
-            arrayOf<Any>(batch,"$version/${strategy().name}",System.currentTimeMillis()))
-        job = db.rawQuery("SELECT last_insert_rowid()",null).use { it.moveToFirst(); it.getLong(0) }
+        job = db.insert("jobs", null, android.content.ContentValues().apply {
+            put("batch", batch)
+            put("version", "$version/${strategy().name}")
+            put("at", System.currentTimeMillis())
+            put("outcome", "ACTIVE")
+        })
         val gap = SystemClock.uptimeMillis() - previousEnd
         val relation = when {
             flow == 0L -> "root"
@@ -622,6 +678,12 @@ internal class Evaluation(private val context: Context) {
         }
         if (relation == "root") flow = job
         priorDigest = digest
+        jobDroppedStart = lost.get()
+        jobOmitted = 0
+        jobUnsent = 0
+        jobCancelled = 0
+        firstValidResultAt = 0L
+        lastEvidenceAt = 0L
         event("begin", registration().put("flow_id",flow).put("relation",relation))
     }
     fun finish(reason: String, at: Long = SystemClock.uptimeMillis()) = log {
@@ -645,8 +707,24 @@ internal class Evaluation(private val context: Context) {
         if (firstReply>0L) data.put("reply_ms",firstReply-turnStart).put("tail_ms",at-lastReply)
             .put("last_reply_to_end_ms",at-lastReply)
         if (lastAction>0L) data.put("last_action_to_end_ms",(at-lastAction).coerceAtLeast(0))
+        val endElapsed = SystemClock.elapsedRealtime()
+        val sleepDelta = if (triggerElapsedMs > 0L && triggerUptimeMs > 0L) {
+            ((endElapsed - triggerElapsedMs) - (at - triggerUptimeMs)).coerceAtLeast(0L)
+        } else 0L
+        val userPerceivedMs = if (triggerUptimeMs > 0L) (at - triggerUptimeMs).coerceAtLeast(0L) else (at - turnStart).coerceAtLeast(0L)
+        val jobDropped = (lost.get() - jobDroppedStart).coerceAtLeast(0)
         data.put("command_gap_ms",gapMs).put("device_busy_ms",busyMs).put("pending_at_end",pendingCalls)
             .put("plan_hints",hintCount).put("run_after_hint",runAfterHint)
+            .put("user_perceived_ms", userPerceivedMs)
+            .put("sleep_delta_ms", sleepDelta)
+            .put("completeness", JSONObject()
+                .put("dropped", jobDropped)
+                .put("omitted", jobOmitted)
+                .put("cancelled", jobCancelled)
+                .put("unsent", jobUnsent)
+                .put("complete", jobDropped == 0 && jobOmitted == 0 && pendingCalls == 0))
+        if (firstValidResultAt > 0L && turnStart > 0L) data.put("first_valid_result_ms", (firstValidResultAt - turnStart).coerceAtLeast(0L))
+        if (lastEvidenceAt > 0L && turnStart > 0L) data.put("last_evidence_ms", (lastEvidenceAt - turnStart).coerceAtLeast(0L))
         busyMs=0L
         gapMs=0L
         previousHint=false
@@ -767,9 +845,11 @@ internal class Evaluation(private val context: Context) {
             if (android.os.Build.VERSION.SDK_INT >= 29)
                 data.put("thermal",context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus)
         }
-        db.execSQL("INSERT INTO events(batch,job,kind,data,verified,warn) VALUES(?,?,?,?,?,?)",
-            arrayOf<Any>(batch,ownerJob,kind,data.toString(),if (verified) 1 else 0,if (warning) 1 else 0))
+        val criticalKind = kind in setOf("start","stop","begin","end","turn_result","end_decision","device_result","requirement")
+        writeBuffer.add(PendingInsert(batch, ownerJob, kind, data.toString(), if (verified) 1 else 0, if (warning) 1 else 0))
+        if (criticalKind || writeBuffer.size >= 16 || worker.queue.isEmpty()) flushWrites()
         if (++count % 500 == 0) {
+            flushWrites()
             db.execSQL("DELETE FROM events WHERE id <= (SELECT max(id)-100000 FROM events)")
             prune()
         }
@@ -782,6 +862,7 @@ internal class Evaluation(private val context: Context) {
     }
 
     fun deleteSession(id: Long) = enqueue {
+        flushWrites()
         if (id <= 0L || id == job) return@enqueue
         val args = arrayOf(id.toString())
         db.beginTransaction()
@@ -815,6 +896,7 @@ internal class Evaluation(private val context: Context) {
         .put("task_at",c.getLong(6)).put("outcome",c.getString(7)).put("verdict",c.getInt(8))
 
     fun detail(id: Long, page: Int = 0, show: (String) -> Unit) = enqueue {
+        flushWrites()
         val text = db.rawQuery("$query WHERE e.job=? ORDER BY e.id LIMIT 25 OFFSET ?", arrayOf(id.toString(),(page*25).toString())).use { c ->
             buildString {
                 while (c.moveToNext()) {
@@ -841,21 +923,55 @@ internal class Evaluation(private val context: Context) {
         show(text)
     }
 
-    fun export(uri: Uri, session: Long? = null) = enqueue {
-        if (batch != 0L && !automatic.value) return@enqueue
-        val args = session?.let { arrayOf(it.toString()) }
-        if (args != null && !db.rawQuery("SELECT 1 FROM jobs WHERE id=? AND outcome!='ACTIVE'",args)
-                .use { it.moveToFirst() }) {
-            message.value = "会话不存在或尚未结束"
-            return@enqueue
-        }
-        val filter = if (session == null) "" else " WHERE e.job=?"
-        var n = 0
-        checkNotNull(context.contentResolver.openOutputStream(uri,"wt")).bufferedWriter().use { out ->
-            db.rawQuery("$query$filter ORDER BY e.id",args).use { c ->
-                while (c.moveToNext()) { out.appendLine(line(c).toString()); n++ }
+    fun export(uri: Uri, session: Long? = null) {
+        // Flush pending writes on writer thread, then stream a consistent paginated snapshot on exportWorker (#27).
+        enqueue {
+            if (batch != 0L && !automatic.value) return@enqueue
+            flushWrites()
+            val maxId = db.rawQuery("SELECT COALESCE(MAX(id), 0) FROM events", null).use {
+                it.moveToFirst(); it.getLong(0)
+            }
+            exportWorker.execute {
+                var roDb: SQLiteDatabase? = null
+                try {
+                    roDb = runCatching { SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY) }.getOrNull()
+                    val reader = roDb ?: db
+                    if (session != null && !reader.rawQuery("SELECT 1 FROM jobs WHERE id=? AND outcome!='ACTIVE'", arrayOf(session.toString()))
+                            .use { it.moveToFirst() }) {
+                        message.value = "会话不存在或尚未结束"
+                        return@execute
+                    }
+                    var n = 0
+                    var cursorId = 0L
+                    val pageSize = 500
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { out ->
+                        while (true) {
+                            var fetched = 0
+                            val sql = if (session == null) {
+                                "$query WHERE e.id > ? AND e.id <= ? ORDER BY e.id LIMIT $pageSize"
+                            } else {
+                                "$query WHERE e.job = ? AND e.id > ? AND e.id <= ? ORDER BY e.id LIMIT $pageSize"
+                            }
+                            val args = if (session == null) arrayOf(cursorId.toString(), maxId.toString())
+                                else arrayOf(session.toString(), cursorId.toString(), maxId.toString())
+                            reader.rawQuery(sql, args).use { c ->
+                                while (c.moveToNext()) {
+                                    cursorId = c.getLong(0)
+                                    out.appendLine(line(c).toString())
+                                    n++
+                                    fetched++
+                                }
+                            }
+                            if (fetched < pageSize) break
+                        }
+                    }
+                    message.value = "已导出 $n 条 JSONL 记录"
+                } catch (_: Exception) {
+                    message.value = "评估导出失败，请检查空间与文件权限"
+                } finally {
+                    runCatching { roDb?.close() }
+                }
             }
         }
-        message.value = "已导出 $n 条 JSONL 记录"
     }
 }

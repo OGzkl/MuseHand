@@ -9,9 +9,12 @@ internal class PlanSearch(private val phone:PhoneActions,private val clock:Clock
     private var query:Pair<String,String>?=null
     fun reset() { query=null;clear() }
     fun clear() { pending=null }
+    fun exportContext(): SearchCheckpoint? = query?.let { (pkg, word) -> SearchCheckpoint(pkg, word) }
+    fun restoreContext(ctx: SearchCheckpoint?) { query = ctx?.let { it.pkg to it.query } }
     fun result(s:ScreenSnapshot,labels:List<String>):Boolean? {
         val (pkg,word)=query ?: return null
-        if(labels.singleOrNull()!=word) return null
+        val target = labels.singleOrNull() ?: return null
+        if(target!=word && SearchEditGuard.normalizeSpaces(target)!=SearchEditGuard.normalizeSpaces(word)) return null
         if(s.visualFallbackSuggested || ScreenSafety.risky(s.items)) return false
         return s.packageName==pkg && phone.activePackage()==pkg && !s.keyboardVisible &&
             s.items.none { it.text.trim().lowercase() in setOf("搜索历史","历史","search history","最近搜索") } &&

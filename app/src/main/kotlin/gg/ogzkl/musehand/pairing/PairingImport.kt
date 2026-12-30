@@ -3,6 +3,7 @@
 
 package gg.ogzkl.musehand.pairing
 
+import gg.ogzkl.musehand.core.pairing.WindowsTransfer
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -31,13 +32,23 @@ object PairingImport {
         data object NoNetwork : Result()
     }
 
+    private suspend fun read(context: Context, uri: Uri, maxBytes: Int): ByteArray? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(maxBytes + 1) }
+            }.getOrNull()
+        }
+
+    suspend fun readWindowsFile(context: Context, uri: Uri): ByteArray? =
+        read(context, uri, WindowsTransfer.maxBytes)?.takeIf(WindowsTransfer::recognizes)
+
     suspend fun import(context: Context, uri: Uri): Result {
         val bytes = withContext(Dispatchers.IO) {
             runCatching {
                 context.contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(PairingFile.MAX_BYTES + 1) }
             }.getOrNull()
         } ?: return Result.Unreadable
-        return importBytes(context, bytes)
+        return importBytes(context, bytes, newOnly = true)
     }
 
     suspend fun importBytes(context: Context, bytes: ByteArray, newOnly: Boolean = false): Result {
@@ -45,6 +56,7 @@ object PairingImport {
             is PairingFile.Result.Ok -> parsed.record
             is PairingFile.Result.Rejected -> return Result.Rejected(parsed.reason)
         }
+        if (newOnly && context.museHand.pairing.paired.value) return Result.Storage
         val checked = PairingCheck.verify(record)
         // A refresh during the check already invalidated the file's tokens: keep the new ones even if the check failed.
         (if (checked is PairingCheck.Result.Ok) checked.record else checked.rotated)?.let {

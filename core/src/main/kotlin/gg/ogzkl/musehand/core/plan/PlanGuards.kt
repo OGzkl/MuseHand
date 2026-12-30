@@ -16,6 +16,13 @@ import gg.ogzkl.musehand.core.plan.PilotPlan.Step
 import gg.ogzkl.musehand.core.plan.RunReport.Reason
 
 internal object PlanGuards {
+    enum class OptTapOutcome(val skipped: Boolean, val detail: String) {
+        EXECUTED(false, "executed"),
+        SKIPPED_ABSENT(true, "skipped_absent"),
+        SKIPPED_RISKY(true, "skipped_risky"),
+        SKIPPED_NO_SCREEN(true, "skipped_no_screen"),
+    }
+
     suspend fun optTap(
         phone: PhoneActions,
         clock: Clock,
@@ -24,21 +31,25 @@ internal object PlanGuards {
         next: Step?,
         check: () -> Unit,
         snapshot: suspend () -> ScreenSnapshot?,
-    ) {
+    ): OptTapOutcome {
         check()
-        val snap = snapshot() ?: return
+        val snap = snapshot() ?: return OptTapOutcome.SKIPPED_NO_SCREEN
         val window = phone.windowId()
         val beforePkg = snap.packageName
         val target = when (val resolved = TargetResolver.resolveLabels(snap, labels, phone.activePackage(), window)) {
             is TargetResolver.Result.Hit -> resolved.item
-            else -> return
+            TargetResolver.Result.PolicyBlocked -> throw PlanExecutor.Stop(Reason.POLICY)
+            else -> return OptTapOutcome.SKIPPED_ABSENT
         }
         // Conditional guard never clicks yellow-tier irreversible actions automatically.
-        if (ScreenSafety.yellowAction(target) != null) return
+        if (ScreenSafety.yellowAction(target) != null) return OptTapOutcome.SKIPPED_RISKY
         val start = clock.nowMs()
-        if (phone.tap(target.centerX, target.centerY, TapKind.Single, target) == null) return
+        if (phone.tap(target.centerX, target.centerY, TapKind.Single, target) == null) {
+            throw PlanExecutor.Stop(Reason.INPUT_FAILED)
+        }
         Settle.waitForQuiet(phone, clock, start)
         guardAppSwitch(phone, owner, beforePkg, next)
+        return OptTapOutcome.EXECUTED
     }
 
     fun guardAppSwitch(phone: PhoneActions, owner: () -> OwnerPolicy, beforePkg: String?, next: Step?) {

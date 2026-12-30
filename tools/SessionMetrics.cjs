@@ -61,6 +61,10 @@ async function analyze(file,all) {
     j.sequence??=[]; j.recommendations??=new Map(); j.opportunities??={run:0,list:0}
     if(e.kind==='ai_request') j.sequence.push({call:e.call,name:e.command,at:e.at_ms})
     if(e.kind==='device_result') {
+      if(Number.isFinite(e.send_queue_ms)) (j.sendQueue??=[]).push(e.send_queue_ms)
+      if(e.terminal_state==='not_executed') (j.exemptCalls??=new Set()).add(e.call)
+      if(e.content?.payload?.replayed===true) (j.exemptCalls??=new Set()).add(e.call)
+      if(e.command==='device.guide') (j.exemptCalls??=new Set()).add(e.call)
       if(e.sent===true && e.call!=null) {
         const flags=new Set(j.recommendations.get(e.call))
         if(e.batch_hint_sent===true) (j.formHints??=new Set()).add(e.call)
@@ -205,6 +209,12 @@ async function analyze(file,all) {
       j.ended=true; j.stop=e.at_ms; j.outcome=e.outcome; j.total=e.turn_ms; j.tail=e.tail_ms??(e.at_ms-j.last)
       j.commandGaps=e.command_gap_ms; j.finish=e.last_action_to_end_ms
       j.verdict=e.verdict; j.first=e.first_command_ms??j.first
+      j.userPerceived=e.user_perceived_ms; j.sleepDelta=e.sleep_delta_ms
+      if(e.completeness){
+        j.dropped=e.completeness.dropped??0
+        j.omittedCount=e.completeness.omitted??0
+        if(e.completeness.complete===false) j.incompleteSample=true
+      }
     }
   }
   for(const j of jobs.values()){
@@ -253,19 +263,38 @@ async function analyze(file,all) {
     const tools={}
     for(const [key,name] of [['run','phone.run'],['list','phone.read_list']]){
       let sent=0,next=0,within3=0,executedOk=0,gradedPass=0,unmatched=0,executionUnknown=0
-      for(const j of rows) for(const [call,k] of j.recommendations??[]){
-        if(!k.has(key)) continue
-        const at=j.returns?.get(call)
-        const i=j.sequence.findIndex(x=>x.call===call)
-        if(i<0 || at==null) {unmatched++;continue}
-        const following=j.sequence.slice(i+1).filter(x=>x.at>=at).slice(0,3)
-        sent++;next+=+(following[0]?.name===name)
-        const matched=following.find(x=>x.name===name)
-        if(matched) {
-          within3++
-          const result=j.outcomes?.get(matched.call)
-          if(result==null) executionUnknown++
-          if(result==='ok') { executedOk++; if(j.verdict===1) gradedPass++ }
+      for(const j of rows) {
+        // #29: Enforce strict 1-to-1 attribution per target call and block cross-app attribution.
+        const claimed=new Set()
+        for(const [call,k] of j.recommendations??[]){
+          if(!k.has(key)) continue
+          const at=j.returns?.get(call)
+          const i=j.sequence.findIndex(x=>x.call===call)
+          if(i<0 || at==null) {unmatched++;continue}
+          const hintDetail=j.details?.get(call)??{}
+          const following=[]
+          for(const cand of j.sequence.slice(i+1)){
+            if(cand.at<at) continue
+            const co=j.details?.get(cand.call)??{}
+            if(cand.name==='phone.open' || co.batch_transition==='app') break
+            following.push(cand)
+            if(following.length>=3) break
+          }
+          sent++
+          const matched=following.find(x=>{
+            if(x.name!==name || claimed.has(x.call)) return false
+            const mo=j.details?.get(x.call)??{}
+            if(hintDetail.hint_param_digest && mo.plan_param_digest && hintDetail.hint_param_digest!==mo.plan_param_digest) return false
+            return true
+          })
+          if(matched) {
+            claimed.add(matched.call)
+            if(following[0]===matched) next++
+            within3++
+            const result=j.outcomes?.get(matched.call)
+            if(result==null) executionUnknown++
+            if(result==='ok') { executedOk++; if(j.verdict===1) gradedPass++ }
+          }
         }
       }
       tools[key]={calls:sum(j=>j.sequence.filter(x=>x.name===name).length),
@@ -332,6 +361,9 @@ async function analyze(file,all) {
         sampleTotalMs:sum(j=>(j.page?.sample??[]).reduce((n,v)=>n+v,0)),
         incomplete:sum(j=>j.incomplete??0),dual:sum(j=>j.dual??0),uploadFailures:sum(j=>j.uploadFailures??0),
         visualRejects:sum(j=>j.visualRejects??0)},tools,startup,recovery,continuousSearch,batchExecution,swipeKinds:Object.fromEntries(['requested','exploration','unknown'].map(k=>[k,sum(j=>j.swipeKinds?.[k]??0)])),registrationBytes:{schema:stats(rows.map(j=>j.schemaBytes)),guide:stats(rows.map(j=>j.guideBytes))},
+      sendQueueMs:stats(rows.flatMap(j=>j.sendQueue??[])),
+      unobservableExternalWaitMs:stats(rows.flatMap(j=>j.sequence.slice(1).map((x,i)=>
+        x.at-j.returns?.get(j.sequence[i].call)).filter(v=>Number.isFinite(v)&&v>=0))),
       remoteAndNetworkMs:stats(rows.flatMap(j=>j.sequence.slice(1).map((x,i)=>
         x.at-j.returns?.get(j.sequence[i].call)).filter(v=>Number.isFinite(v)&&v>=0))),
       evidence:{observed:stats(rows.map(j=>j.observed)),possibleGaps:stats(rows.map(j=>j.possibleGaps)),
@@ -349,8 +381,15 @@ async function analyze(file,all) {
       explicitEnd:sum(j=>+!!j.bound),requested:totals('requested'),observed:totals('adopted'),
       ms:Object.fromEntries(['total','first','tail','afterAction','inter','busy','ready','ms'].map(k=>[k==='ms'?'device':k,stats(rows.map(j=>j[k]))]))}
   }
-  if(!lost && !omitted && !unattributed) for(const j of jobs.values()) all.push({task:j.task,mode:j.mode,ended:j.ended,
-    total:j.total,ms:j.ms,readCount:j.readCount,late:j.late,disabled:j.disabled,calls:j.calls,results:j.results,verdict:j.verdict})
+  if(!lost && !omitted && !unattributed) for(const [exportKey, j] of jobs.entries()) {
+    const missingCommand = [...j.calls].some(cid => !j.outcomes?.has(cid) && !j.exemptCalls?.has(cid))
+    all.push({
+      exportKey, task:j.task, mode:j.mode, ended:j.ended,
+      total:j.total, ms:j.ms, readCount:j.readCount, late:j.late, disabled:j.disabled,
+      incomplete:j.incompleteSample===true, missingCommand, dropped:j.dropped??0, omitted:j.omittedCount??0,
+      calls:j.calls, results:j.results, verdict:j.verdict,
+    })
+  }
   return {link:{lost:link.lost,asleepRetries:link.asleepRetries,rxIdleMs:stats(link.failure_rx_idle),txIdleMs:stats(link.failure_tx_idle)},longWaitMs:Object.fromEntries(Object.entries(waits).map(([k,v])=>[k,stats(v)])),flows:flows.size,relations,reconnectMs:stats(reconnect),duplicateEvents,lost,omitted,unattributed,retries:Object.fromEntries(retries),byMode}
 }
 async function run(){

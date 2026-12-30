@@ -5,6 +5,9 @@ import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.serialization.json.*
 
+/** Short-lived read-only resume checkpoint for verified search queries. */
+data class SearchCheckpoint(val pkg: String, val query: String, val normalized: String = SearchEditGuard.normalizeSpaces(query))
+
 /** In-memory only. No screen, plan, credential or input text is retained. */
 internal class Operations {
     private val salt = UUID.randomUUID().toString()
@@ -14,6 +17,7 @@ internal class Operations {
         var planKey: List<Byte>? = null
         var tailKey: List<Byte>? = null
         var checkpoint: Triple<Long, Long, Long>? = null
+        var searchContext: SearchCheckpoint? = null
         var pkg: String? = null
         var window = -1
         var baseline: Int? = null
@@ -60,6 +64,12 @@ internal class Operations {
             entry.replyLost = true
             if (entry.state == "in_flight") entry.state = if (entry.attempted) "unknown" else "not_sent"
         }
+    }
+
+    /** True if any recent write operation in [scope] (or any scope if null) has unconfirmed side effects. */
+    @Synchronized fun hasUncertainMutations(scope: String? = null): Boolean = entries.values.any { entry ->
+        (scope == null || entry.scope == scope) &&
+            entry.attempted && (entry.state == "unknown" || entry.replyLost)
     }
 
     @Synchronized fun begin(scope: String, command: String, params: JsonObject, reject: (JsonObject) -> Unit): Entry? {

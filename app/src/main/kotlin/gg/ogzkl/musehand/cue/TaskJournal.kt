@@ -19,6 +19,10 @@ internal class TaskJournal(private val context: Context) {
     val waiting = MutableStateFlow<Interaction?>(null)
     private var candidate: Interaction? = null
     val advice = gg.ogzkl.musehand.core.command.TaskAdvice { app?.evaluation?.capabilityEnabled(it) != false }
+    val stateMachine = gg.ogzkl.musehand.core.cue.TaskStateMachine()
+    private val taskSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile var currentTaskId = 0L
+        private set
     private var progress = CollectionProgress()
     private var waitingSince = 0L
 
@@ -50,16 +54,20 @@ internal class TaskJournal(private val context: Context) {
 
     @Synchronized fun startDialogue(): Boolean {
         val resume = waiting.value != null && remainingWait() > 0L
-        if (!resume) newTurn()
+        if (!resume) {
+            newTurn()
+            currentTaskId = taskSeq.incrementAndGet()
+            stateMachine.startTask(currentTaskId, android.os.SystemClock.uptimeMillis())
+        }
         waiting.value = null
         candidate = null
         end.value = null
         return resume
     }
     @Synchronized fun collection(scope: String, ids: List<String>, uncertain: Boolean) {
-        if (!active || ids.isEmpty()) return
-        val added = progress.add(scope,ids,uncertain)
-        app?.evaluation?.collection(progress.count,added,progress.target,progress.uncertain)
+        if (!active) return
+        val added = progress.add(scope, ids, uncertain)
+        app?.evaluation?.collection(progress.count, added, progress.target, progress.uncertain)
     }
     @Synchronized fun countHint(): Pair<Int,Int?> = progress.count to progress.target
 
@@ -102,9 +110,9 @@ internal class TaskJournal(private val context: Context) {
 
     private val requested = mutableSetOf<String>()
     private val seen = mutableSetOf<String>()
-    @Synchronized fun goals(text: String) {
+    @Synchronized fun goals(text: String, continuing: Boolean = false) {
         progress.goal(text)
-        advice.goal(text,progress.target)
+        advice.goal(text, progress.target, continuing)
         if (Regex("路线|导航|怎么走|公交换乘").containsMatchIn(text)) requested.add("route")
         if (Regex("价格|报价|比价|多少钱|最低价").containsMatchIn(text)) requested.add("quote")
         gg.ogzkl.musehand.core.command.NoteIntent.parse(text)?.let {
@@ -120,9 +128,8 @@ internal class TaskJournal(private val context: Context) {
 
     @Synchronized fun missing(): Set<String> {
         val missing = (requested - seen).toMutableSet()
-        val target = progress.target
-        if (target != null && progress.count > 0 && (progress.count < target || progress.uncertain))
-            missing.add("collection")
+        // #10: Zero collected evidence MUST still mark collection missing when collection intent is active.
+        if (progress.isMissing()) missing.add("collection")
         return missing
     }
 

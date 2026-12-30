@@ -17,10 +17,22 @@ internal class StaticPath(private val phone:PhoneActions,private val clock:Clock
         reads=0;hits=0;expected=null;previous=null
         d?.mark("plan_applied","dynamic")
         if(!active) return
+        d?.mark("static_requested",true)
+        d?.mark("static_fast_steps",0)
         if(plan.steps.any { it is Step.Type }) stop("use_fill")
         if(plan.steps.withIndex().any { (i,s)->s==Step.Enter && !SearchRegion.entryLabel((plan.steps.getOrNull(i-1) as? Step.Fill)?.labels.orEmpty()) }) stop("unbound_enter")
     }
     fun before(index:Int) { step=index+1 }
+    fun recordVerifiedFillFast(next:Step?) {
+        if(!active || phone.strictFreshness) return
+        if(next is Step.Enter || next is Step.Fill) {
+            hits++
+            d?.mark("static_step_$step","fill_fast")
+            d?.mark("static_fast",hits)
+            d?.mark("static_fast_steps",hits)
+            d?.mark("plan_applied","static")
+        }
+    }
     fun stop(reason:String):Nothing {
         d?.mark("static_stop",reason)
         d?.mark("static_fallback",reason)
@@ -81,6 +93,7 @@ internal class StaticPath(private val phone:PhoneActions,private val clock:Clock
         d?.mark("static_step_$step","fast")
         d?.mark("static_ms_$step",clock.nowMs()-start)
         d?.mark("static_fast",++hits)
+        d?.mark("static_fast_steps",hits)
         d?.mark("plan_applied","static")
         d?.mark("static_elapsed_ms",clock.nowMs()-start)
         return true

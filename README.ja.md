@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-**15.12 · versionCode 168** · [更新履歴](CHANGELOG.md)
+**15.13 · versionCode 169** · [更新履歴](CHANGELOG.md)
 
 > **15.9 からの更新前にバックアップしてください。** 15.10 で署名証明書を変更したため、上書きできません。アンインストールするとアプリ内のデータが消えるので、先に記録をエクスポートしてください。旧版を削除して新版をインストールし、再度ペアリングと権限の設定を行ってください。
 
@@ -89,7 +89,7 @@ Android 13 以降では、Google Play 以外から入れたアプリはそのま
 
 1. MuseHand で Mac または Windows を選び、パソコンの Bluetooth をオンにして Muse Pair（[Mac](https://museearth.ai/download/muse-pair)・[Windows](https://museearth.ai/download/muse-pair-windows)）を開きます。
 2. Muse Pair に [SDK トークン](https://gadgets.muse.ai/settings/sdk-tokens)を入力し、Muse の「設定 → デバイス」で表示された端末を追加します。
-3. MuseHand で QR コードを読み取ります。Google Play 開発者サービスが必要です。認証情報が含まれるため撮影・共有しないでください。Android 実機での接続は未検証です。
+3. MuseHand で QR コードを読み取ります。読み取りは端末内で行い、認証にはインターネット接続が必要です。Windows では対応する Muse Pair から .musedive ファイルもインポートできます。認証情報が含まれるため撮影・共有しないでください。Android 実機での接続は未検証です。
 
 次の方法を使う場合は「USB・Bluetooth・ファイルで接続」を選んでください。
 

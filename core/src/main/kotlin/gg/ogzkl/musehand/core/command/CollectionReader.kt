@@ -224,18 +224,25 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
                 return finish(if(legacy) "no_progress" else "repeated_page")
             }
             if(previous.isNotEmpty()) moved++
-            val overlap=if (previous.isEmpty()) 0 else PageQueries.overlap(previous.map { it.key },page.map { it.key })
-            var skip=overlap ?: 0
+            val overlapInfo = if (previous.isEmpty()) PageQueries.OverlapResult(0, 0, 0, 0, false)
+                else PageQueries.analyzeOverlap(previous.map { it.key }, page.map { it.key })
+            val overlap = overlapInfo?.takeIf { it.unknownPrefix == 0 }?.skip
+            val unknownPrefix = overlapInfo?.unknownPrefix ?: 0
+            val overlapMatched = overlapInfo?.matched ?: 0
+            var skip = overlap ?: 0
             if (pages==1 && resume!=null) {
                 val anchor=page.indices.singleOrNull { page[it].key==resume } ?: return finish("anchor_lost")
                 skip=anchor+1
                 diag?.mark("list_resumed",true)
             }
-            if (overlap==null && legacy) return finish("uncertain_overlap")
-            if (overlap==null) uncertain++
-            if (previous.isNotEmpty() && (overlap ?: 0)==0) gaps++
-            if (overlap!=null && previous.isNotEmpty()) {
-                val ratio=overlap.toFloat()/page.size
+            if (overlapInfo==null && legacy) return finish("uncertain_overlap")
+            if (overlapInfo==null || overlapInfo.uncertain) {
+                uncertain++
+                if (unknownPrefix > 0) diag?.mark("list_unknown_prefix", unknownPrefix)
+            }
+            if (previous.isNotEmpty() && overlapInfo == null) gaps++
+            if (overlapInfo != null && previous.isNotEmpty() && (overlapMatched + overlapInfo.stickySkipped) > 0) {
+                val ratio=(overlapMatched + overlapInfo.stickySkipped).toFloat()/page.size
                 phone.diagnostics?.mark("overlap_pct",(ratio*100).toInt())
                 fraction=(fraction+(ratio-.25f)*.35f).coerceIn(.40f,.82f)
             }
@@ -259,8 +266,13 @@ internal class CollectionReader(private val phone: PhoneActions, private val clo
                 uncertain--
                 gaps--
             }
-            duplicates+=overlap ?: 0
-            for (card in page.drop(skip)) {
+            duplicates += if (unknownPrefix > 0) overlapMatched else (overlap ?: 0)
+            val toEmit = if (unknownPrefix > 0) {
+                page.take(unknownPrefix) + page.drop(unknownPrefix + overlapMatched)
+            } else {
+                page.drop(skip)
+            }
+            for (card in toEmit) {
                 if ((keyCounts[card.key] ?: 0)>0) {
                     uncertain++
                     val r=card.nodes.first().row

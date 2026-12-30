@@ -190,7 +190,8 @@ class Version11Test {
     }
 
     @Test fun overlapHandlesStickyHeaderAndAmbiguity() {
-        assertEquals(3, PageQueries.overlap(listOf("A","B","C"), listOf("header","B","C","D")))
+        assertEquals(3, PageQueries.overlap(listOf("header","A","B","C"), listOf("header","B","C","D")))
+        assertNull(PageQueries.overlap(listOf("A","B","C"), listOf("header","B","C","D")))
         assertNull(PageQueries.overlap(listOf("A","A"), listOf("A","A","B")))
         assertNull(PageQueries.overlap(listOf("A","B"), listOf("C","D")))
     }

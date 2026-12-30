@@ -64,6 +64,10 @@ internal class ObservationBuffer(
     private var lateRefreshAllowed=false
     private var pausedAfterSettled = false
     private var suppressedMetadataStamp: Stamp? = null
+    private var lastCommandAtMs = 0L
+    private var emaIntervalMs = 2000L
+    private var previewHits = 0
+    private var previewMisses = 0
     private val windowWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val foreground = java.util.concurrent.atomic.AtomicInteger()
     private val snapshotLock = kotlinx.coroutines.sync.Mutex()
@@ -455,11 +459,17 @@ internal class ObservationBuffer(
                 else -> "window_changed"
             })
             // An empty slot is not evidence of expensive prefetch. Penalising it starves new windows.
-            if (e != null) budget.feedback(now(), false)
+            if (e != null) {
+                previewMisses++
+                budget.feedback(now(), false)
+                diagnostics?.mark("preview_net_benefit_ms", (previewHits * 65L - previewMisses * 25L))
+            }
             report(if (e == null) "miss" else "expired", e?.state, age)
             return null
         }
+        previewHits++
         budget.feedback(now(), true)
+        diagnostics?.mark("preview_net_benefit_ms", (previewHits * 65L - previewMisses * 25L))
         read = e
         revision++
         diagnostics?.mark("preview_change", e.state.change)
@@ -470,7 +480,18 @@ internal class ObservationBuffer(
     }
 
     @Synchronized override fun completed(command: String, ok: Boolean, attempted: Boolean, needsFollowup: Boolean) {
+        val nowMs = now()
+        if (lastCommandAtMs > 0L) {
+            val delta = (nowMs - lastCommandAtMs).coerceIn(200L, 12_000L)
+            emaIntervalMs = (emaIntervalMs * 3 + delta) / 4
+        }
+        lastCommandAtMs = nowMs
         if (!running || !eligible()) { read = null; published = null; return }
+        if (previewMisses >= 6 && previewHits * 3 < previewMisses && !needsFollowup) {
+            diagnostics?.mark("preview_throttled", true)
+            read = null
+            return
+        }
         val tiered=tieredEnabled()
         val ready = read?.takeIf { ok && !needsFollowup && !confirmingAction() &&
             it.state.stable && !it.state.keyboard && !it.state.popup && !it.state.loading &&

@@ -60,6 +60,7 @@ class WorkNotifier(private val context: Context) : CommandListener {
             cue.invoked()
             return
         }
+        journal.stateMachine.onToolStarted(SystemClock.uptimeMillis(), isJob = true)
         val began = cue.begin(now()) == WorkCue.Event.Began
         if (began) {
             lastNotice=null
@@ -105,13 +106,23 @@ class WorkNotifier(private val context: Context) : CommandListener {
                     readOnly = readOnly && entry != null && entry.ok && !entry.loopWarning && !entry.unverified &&
                         (command == "phone.screen" || entry.optimization["passive_check"] == "true")
                     val lastTool = now()
+                    var producedEvidence = false
                     if (entry?.ok == true && cue.isWorking) {
-                        if (command == "phone.screen") journal.observe(entry.optimization["result_signal"])
-                        if (entry.optimization["note_titles_present"]=="true") journal.observe("note_read")
-                        if (entry.optimization["note_content_reobserved"]=="true") journal.observe("note")
-                        if (command == "phone.type" && entry.optimization["expect_matched"] == "true" &&
-                            entry.optimization["note_readback"] == "true") journal.observe("note")
+                        if (command == "phone.screen") {
+                            val sig = entry.optimization["result_signal"]
+                            if (sig != null) { journal.observe(sig); producedEvidence = true }
+                        }
+                        if (entry.optimization["note_titles_present"] == "true") {
+                            journal.observe("note_read"); producedEvidence = true
+                        }
+                        // #13: Only persisted note proof (not mere editor typing readback) satisfies "note".
+                        if (entry.optimization["note_content_reobserved"] == "true" ||
+                            entry.optimization["note_stage"] == "persisted") {
+                            journal.observe("note"); producedEvidence = true
+                        }
+                        if (entry.goalVerified || entry.optimization["expect_matched"] == "true") producedEvidence = true
                     }
+                    journal.stateMachine.onToolFinished(SystemClock.uptimeMillis(), entry?.ok == true, producedEvidence)
                     if (WorkCue.isJob(command)) {
                         outcome.note(command, target, entry)
                         cue.end(lastTool, entry?.ok == true)
@@ -145,6 +156,14 @@ class WorkNotifier(private val context: Context) : CommandListener {
             else status.trace.tasks.finish(SystemClock.uptimeMillis(), success)
             context.museHand.evaluation.decision(reason.name,resolved.name,outcome.pendingCount,outcome.unmetCount,
                 journal.missing(),status.turnComplete.value,status.quietTurn.value)
+            val smState = when (reason) {
+                TaskEnd.DONE, TaskEnd.RECOVERED -> gg.ogzkl.musehand.core.cue.TaskStateMachine.State.CONFIRMED_DONE
+                TaskEnd.WAITING_INPUT -> gg.ogzkl.musehand.core.cue.TaskStateMachine.State.WAITING_USER
+                TaskEnd.PARTIAL -> gg.ogzkl.musehand.core.cue.TaskStateMachine.State.PARTIAL
+                TaskEnd.UNVERIFIED -> gg.ogzkl.musehand.core.cue.TaskStateMachine.State.UNVERIFIED
+                else -> gg.ogzkl.musehand.core.cue.TaskStateMachine.State.FAILED
+            }
+            if (reason != TaskEnd.WAITING_INPUT) journal.stateMachine.commitTerminal(smState, reason.name)
             journal.finish(reason)
             status.working.value = false
             lastNotice = null
@@ -183,6 +202,7 @@ class WorkNotifier(private val context: Context) : CommandListener {
             context.museHand.evaluation.decision(reason.name,outcome.resolve(false).name,outcome.pendingCount,
                 outcome.unmetCount,journal.missing(),status.turnComplete.value,status.quietTurn.value)
             status.trace.tasks.finish(SystemClock.uptimeMillis(), false, interrupted = true)
+            journal.stateMachine.commitTerminal(gg.ogzkl.musehand.core.cue.TaskStateMachine.State.INTERRUPTED, reason.name)
             journal.finish(reason)
         }
         journal.listening=false

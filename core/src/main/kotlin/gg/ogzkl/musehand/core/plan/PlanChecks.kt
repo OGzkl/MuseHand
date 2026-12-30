@@ -53,12 +53,17 @@ internal class PlanChecks(
     }
 
     suspend fun verify(labels: List<String>, baseline: Int?, limit: Long, interval: Long,
-                       previous: ObservedSnapshot?, allowRecovery: Boolean, exact: (ScreenSnapshot) -> Boolean) {
+                       previous: ObservedSnapshot?, allowRecovery: Boolean,
+                       requireStable: Boolean = baseline != null,
+                       exact: (ScreenSnapshot) -> Boolean) {
         val start = clock.nowMs()
         val touch = phone.touchEpoch()
         var last: ObservedSnapshot? = null
         var stableSince = start
         var samples = 0
+        var dynamicHits = 0
+        var dynamicWin = -1
+        var dynamicPkg: String? = null
         var attempts = 0
         var recoveryStart: Long? = null
         var proposed = previous ?: cached
@@ -91,7 +96,23 @@ internal class PlanChecks(
                     (snap.activeWindow == null || snap.activeWindow == observation.windowAfter)
                 val agrees = !panelRequired || phone.trustedDestination(panel!!, snap.packageName ?: "") && (snap.packageName != "com.android.settings" ||
                     page.identifies(panel) || page.kind !in setOf(SemanticPage.Kind.SOUND, SemanticPage.Kind.DISPLAY))
-                val strict = appMatches && agrees && changed && exact(snap) && (!panelRequired || fresh)
+                val hit = appMatches && agrees && changed && exact(snap) && !snap.isLoading() && !snap.incomplete && !snap.protectedContent
+                val localStable = if (hit && !fresh && snap.dynamicSurface() && observation.windowBefore == observation.windowAfter) {
+                    if (dynamicWin == observation.windowAfter && dynamicPkg == observation.pkg) dynamicHits++ else {
+                        dynamicWin = observation.windowAfter; dynamicPkg = observation.pkg; dynamicHits = 1
+                    }
+                    dynamicHits >= 2
+                } else {
+                    if (!hit) { dynamicHits = 0; dynamicWin = -1; dynamicPkg = null }
+                    false
+                }
+                val stabilityOk = when {
+                    panelRequired -> fresh
+                    requireStable -> fresh || localStable
+                    else -> fresh || observation.windowBefore == observation.windowAfter
+                }
+                if (hit && !stabilityOk) diagnostics?.mark("see_stage", "label_seen")
+                val strict = hit && stabilityOk
                 val consistent = appMatches && fresh && page.safe && snap.packageName == phone.activePackage()
                 val prior = last
                 if (consistent && prior != null && prior.structural == observation.structural &&
@@ -117,6 +138,7 @@ internal class PlanChecks(
                 val matched = candidate && (known || prior != null &&
                     SemanticPage(prior.snap, prior.windowAfter).resolve(labels) == rule)
                 if (strict || matched && observation.isReusable(phone,clock.nowMs())) {
+                    diagnostics?.mark("see_stage", if (baseline != null) "action_completed" else "target_appeared")
                     if (matched) {
                         diagnostics?.mark("semantic_rule",rule!!)
                         diagnostics?.mark("semantic_recovered",++recovered)

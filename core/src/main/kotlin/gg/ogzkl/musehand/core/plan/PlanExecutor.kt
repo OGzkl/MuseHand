@@ -22,6 +22,7 @@ class PlanExecutor(
     private val onStep: (Int, PilotPlan.Step) -> Unit = { _, _ -> },
     private val preparation: gg.ogzkl.musehand.core.command.Preparation? = null,
     private val onCompleted: (Int, Int?) -> Unit = { _, _ -> },
+    private val onSearchContext: (SearchCheckpoint?) -> Unit = {},
 ) {
     data class Tuning(
         /** How long a page may take to show a label a TAP names. */
@@ -38,8 +39,8 @@ class PlanExecutor(
     @Volatile private var cancelled = false
     private var deadlineMs = Long.MAX_VALUE
     /** The screen before the last unconfirmed action; a SEE must find the label on a screen that differs from it. */
-    private var baseline: Int? = null
-    private var unchecked = false
+    private var baseline: Int? = null; private var unchecked = false
+    private var stepSkipped = false; private var stepDetail: String? = null
     private var settledSee: ObservedSnapshot? = null
     private val form=PlanForm(phone,clock,typer)
     private val search=PlanSearch(phone,clock,typer)
@@ -54,11 +55,10 @@ class PlanExecutor(
 
     fun cancel() { cancelled = true }
 
-    suspend fun run(plan: PilotPlan, deadlineMs: Long, startAt: Int = 0, resumeBaseline: Int? = null): RunReport {
+    suspend fun run(plan: PilotPlan, deadlineMs: Long, startAt: Int = 0, resumeBaseline: Int? = null, resumeSearch: SearchCheckpoint? = null): RunReport {
         this.deadlineMs = deadlineMs
         checks = PlanChecks(phone, clock, preparation, memory, ::check, ::snapshot)
-        visited.clear(); form.reset(); search.reset()
-        search.clear()
+        visited.clear(); form.reset(); search.reset(); search.restoreContext(resumeSearch)
         baseline = resumeBaseline
         unchecked = false
         settledSee = null
@@ -67,7 +67,7 @@ class PlanExecutor(
             plan.steps.forEachIndexed { index, step ->
                 if (index < startAt) return@forEachIndexed
                 if (step !is Step.See) settledSee = null
-                val started = clock.nowMs()
+                val started = clock.nowMs(); stepSkipped = false; stepDetail = null
                 val reason = try {
                     check()
                     if(index==startAt) path.start(plan)
@@ -85,10 +85,10 @@ class PlanExecutor(
                 } catch (stop: Stop) {
                     stop.reason
                 }
-                done += RunReport.StepResult(index, reason, clock.nowMs() - started)
+                done += RunReport.StepResult(index, reason, clock.nowMs() - started, stepSkipped, stepDetail)
                 if (reason == Reason.OK) preparation?.latency(clock.nowMs() - started, step)
                 if (reason != Reason.OK) return RunReport(RunReport.Outcome.NOT_VERIFIED, reason, index, done)
-                onCompleted(index + 1, baseline)
+                onSearchContext(search.exportContext()); onCompleted(index + 1, baseline)
             }
             if (unchecked) return RunReport(RunReport.Outcome.NOT_VERIFIED, Reason.NOTHING_CHECKED, null, done)
             return RunReport(RunReport.Outcome.VERIFIED, Reason.OK, null, done)
@@ -105,7 +105,9 @@ class PlanExecutor(
             is Step.OpenPage -> openPage(step.page)
             is Step.OpenUri -> openUri(step.route, step.uri)
             is Step.Tap -> tap(step.labels, next)
-            is Step.OptTap -> PlanGuards.optTap(phone, clock, owner, step.labels, next, ::check, ::snapshot)
+            is Step.OptTap -> PlanGuards.optTap(phone, clock, owner, step.labels, next, ::check, ::snapshot).let { o ->
+                stepSkipped = o.skipped; stepDetail = o.detail; if (!o.skipped) unchecked = true
+            }
             is Step.See -> see(step.labels)
             is Step.ExpectGone -> expectGone(step.labels)
             is Step.Ensure -> ensurePage(step)
@@ -118,7 +120,7 @@ class PlanExecutor(
                 val field = typer.focused() ?: throw Stop(Reason.INPUT_FAILED)
                 typer.type(field, step.text, TypeMethod.chain(null, phone.readiness().imeAccess)!!, clear = false).committed
             }
-            is Step.Fill -> fill(step.labels, step.text)
+            is Step.Fill -> fill(step.labels, step.text, next)
             Step.Enter -> act { search.enter(path.active) }
         }
     }
@@ -147,17 +149,15 @@ class PlanExecutor(
         if (!phone.openRoute(route, uri)) throw Stop(Reason.APP_NOT_OPENED)
         verifyWindow(start, tuning.openMs, Reason.APP_NOT_OPENED) { it == route.pkg }; confirmed()
     }
-    private suspend fun fill(labels: List<String>, text: String) {
-        var found = emptyList<ScreenItem>()
-        var local=false
+    private suspend fun fill(labels: List<String>, text: String, next: Step?) {
+        var found = emptyList<ScreenItem>(); var local=false
         val shown = waitFor(tuning.loadMs) { snap ->
             found=form.candidates(snap,labels,ahead.match(snap,labels,phone.activePackage()))
-            local=search.eligible(labels,snap,found)
-            local || found.isNotEmpty()
+            local=search.eligible(labels,snap,found); local || found.isNotEmpty()
         } ?: throw Stop(Reason.LABEL_NOT_FOUND)
         baseline = TreeSignature.of(shown)
-        if(local) { form.reset();search.fill(shown,text,remaining(),::check) }
-        else if(form.write(shown,found,text,remaining(),::check)) { confirmed();return }
+        if(local) { form.reset();search.fill(shown,text,remaining(),::check); path.recordVerifiedFillFast(next) }
+        else if(form.write(shown,found,text,remaining(),::check)) { path.recordVerifiedFillFast(next); confirmed();return }
         else if(path.active) path.stop("unverified_field")
         else fillTarget(phone, clock, typer, text, shown, found, phone.windowId(), tuning.pollMs, ::remaining, ::check)
         unchecked = true
@@ -277,17 +277,13 @@ class PlanExecutor(
         confirmed()
     }
     private suspend fun see(labels: List<String>, waiting: Boolean = false) {
-        val interval = when (phone.speed) {
-            ActionSpeed.STABLE -> tuning.pollMs
-            ActionSpeed.BALANCED -> minOf(tuning.pollMs,100L)
-            ActionSpeed.FAST -> minOf(tuning.pollMs,75L)
-        }
+        val interval = when (phone.speed) { ActionSpeed.STABLE -> tuning.pollMs; ActionSpeed.BALANCED -> minOf(tuning.pollMs,100L); ActionSpeed.FAST -> minOf(tuning.pollMs,75L) }
+        val requireStable = (!waiting && baseline != null) || search.exportContext() != null || readOnlyTail
         checks.verify(labels, if (waiting) null else baseline, minOf(tuning.seeMs,remaining()), interval,
-            settledSee.also { settledSee = null }, readOnlyTail && !unchecked && !waiting) {
+            settledSee.also { settledSee = null }, readOnlyTail && !unchecked && !waiting, requireStable) {
             search.result(it,labels) ?: ahead.match(it, labels, phone.activePackage(), foldCache).isNotEmpty()
         }
-        search.reset()
-        confirmed()
+        search.reset(); confirmed()
     }
     private suspend fun expectGone(labels: List<String>) {
         waitFor(minOf(tuning.seeMs, remaining())) { it.canVerifyGone(phone) && ahead.match(it, labels, phone.activePackage(), foldCache).isEmpty() } ?: throw Stop(Reason.NOT_SEEN)

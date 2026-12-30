@@ -110,6 +110,8 @@ private fun BluetoothPairing(): Boolean {
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
+    var wireless by remember { mutableStateOf(false) }
+    var invitation by remember { mutableStateOf("") }
     var useMac by remember { mutableStateOf(true) }
     var macJob by remember { mutableStateOf<Job?>(null) }
     var macState by remember { mutableStateOf<MacPairing.State?>(null) }
@@ -150,11 +152,12 @@ private fun BluetoothPairing(): Boolean {
 
     val status = macState
     if (status != null) {
+        if (wireless && status == MacPairing.State.Waiting) Invitation(invitation) { macJob?.cancel(); invitation=""; macState=null }
         val text = when (status) {
-            MacPairing.State.Waiting -> stringResource(R.string.mac_wait)
+            MacPairing.State.Waiting -> if (wireless) "等待无线中继连接，请保持同一局域网" else stringResource(R.string.mac_wait)
             MacPairing.State.Advertising -> stringResource(R.string.mac_ready)
             MacPairing.State.Checking -> stringResource(R.string.pair_checking)
-            MacPairing.State.Failed -> stringResource(R.string.mac_failed)
+            MacPairing.State.Failed -> if (wireless) "无线中继超时或中断，请检查同一局域网和蓝牙后重试" else stringResource(R.string.mac_failed)
             MacPairing.State.Rejected -> stringResource(R.string.pair_error_auth)
             is MacPairing.State.Offline -> stringResource(R.string.pair_error_network) + " (" + status.reason + ")"
             MacPairing.State.Storage -> stringResource(R.string.mac_storage)
@@ -175,12 +178,14 @@ private fun BluetoothPairing(): Boolean {
     val current = peripheral
     val state = current?.state?.collectAsState()?.value
     if (current == null || state is BlePairingPeripheral.State.Failed || state is BlePairingPeripheral.State.Idle) {
-        Text(stringResource(if (useMac) R.string.mac_body else R.string.pair_ble_body))
+        if (useMac) PairKey(if (wireless) "切换至 USB 中继" else "使用无线中继（Windows 或备用手机）", { wireless = !wireless })
+        if (useMac && wireless) Text("仅在可信局域网使用。输入 SDK 令牌后，用备用手机扫码或在 Windows 助手输入中继码。连接后请在本机 Muse 中添加设备。")
+        else Text(stringResource(if (useMac) R.string.mac_body else R.string.pair_ble_body))
         Key(onClick = {
             useMac = !useMac
             problem = null
         }) { Text(stringResource(if (useMac) R.string.mac_other else R.string.mac_title)) }
-        if (useMac && paired) {
+        if (paired) {
             Text(stringResource(R.string.mac_existing))
             return false
         }
@@ -227,12 +232,13 @@ private fun BluetoothPairing(): Boolean {
                 problem = null
                 peripheral?.stop()
                 peripheral = null
+                invitation = ""
                 macState = MacPairing.State.Waiting
                 macJob = scope.launch {
                     val job = coroutineContext[Job]
                     try {
                         PairingService.duringSetup(context) {
-                            MacPairing(context).run(sdk) { if (job?.isActive == true) macState = it }
+                            MacPairing(context).run(sdk, if (wireless) { code -> if (job?.isActive == true) invitation = code } else null) { if (job?.isActive == true) macState = it }
                         }
                     } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                         macState = MacPairing.State.Failed
@@ -252,6 +258,7 @@ private fun BluetoothPairing(): Boolean {
         Key(modifier = Modifier.padding(top = Space.s), onClick = { current.stop() }) { Text(stringResource(R.string.pair_ble_stop)) }
     }
     val line = when (state) {
+        BlePairingPeripheral.State.Starting -> "正在启动蓝牙服务"
         BlePairingPeripheral.State.Advertising -> stringResource(R.string.pair_ble_waiting)
         BlePairingPeripheral.State.Connected -> stringResource(R.string.pair_ble_connected)
         is BlePairingPeripheral.State.Paired -> stringResource(R.string.pair_ok, state.vmName)
@@ -259,5 +266,5 @@ private fun BluetoothPairing(): Boolean {
         else -> null
     }
     line?.let { Text(it, Modifier.padding(top = Space.s)) }
-    return state is BlePairingPeripheral.State.Advertising || state is BlePairingPeripheral.State.Connected
+    return state is BlePairingPeripheral.State.Starting || state is BlePairingPeripheral.State.Advertising || state is BlePairingPeripheral.State.Connected
 }

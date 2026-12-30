@@ -164,6 +164,7 @@ interface PhoneActions {
      * Returns true if approved, false if declined/timed out, or null when no interactive confirmation UI is available.
      */
     suspend fun confirmAction(label: String, packageName: String?): Boolean? = null
+    suspend fun confirmAction(label: String, packageName: String?, summary: String?): Boolean? = confirmAction(label, packageName)
 
     /** Read-only Guide / Show Mode: draws a click-through pulsing ring and optional hint at dp coordinates without injecting input. */
     fun guide(x: Double, y: Double, hint: String? = null, durationMs: Long = 5000L): Boolean = false

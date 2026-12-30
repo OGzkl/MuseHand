@@ -64,7 +64,10 @@ class GadgetSession(
     private var controlStreamId = 0L
     private var registerId = ""
 
+    val connectionGeneration: Long = nextGeneration.incrementAndGet()
     @Volatile var isRegistered = false
+        private set
+    @Volatile var isClosed = false
         private set
 
     suspend fun run(): Outcome = coroutineScope {
@@ -78,6 +81,7 @@ class GadgetSession(
     }
     fun close() {
         isRegistered = false
+        isClosed = true
         socket.close()
         sideStreams.closeAll()
     }
@@ -117,13 +121,16 @@ class GadgetSession(
         body: ByteArray,
         headers: List<MuseHeader> = emptyList(),
         service: MuseServiceType = MuseServiceType.DAEMON,
+        onClose: () -> Unit = {},
         onFrame: (MuseServiceFrame) -> Unit,
     ): Long? {
+        if (isClosed) return null
         val t = transport ?: return null
         return try {
             sendLock.withLock {
+                if (isClosed) return null
                 val opened = t.encryptHttpRequest(method, path, body, service, headers)
-                sideStreams.listen(opened.streamId, onFrame)
+                sideStreams.listen(opened.streamId, onFrame, onClose)
                 opened.frames.forEach { socket.send(it) }
                 opened.streamId
             }
@@ -266,56 +273,28 @@ class GadgetSession(
     internal val activeInvocations get() = invocations.active; internal val invocationIdle get() = invocations.idle
     private fun handleInvoke(message: JsonObject, invokes: CoroutineScope) {
         val invokeId = message.string("id")?.takeIf { it.isNotEmpty() } ?: return
-        val command = message.string("command")
-        val params = message.obj("params") ?: JsonObject(emptyMap())
-        val receipt = runCatching { audit?.invoke(command.orEmpty(), params) }.getOrNull()
-        if (command == null) {
-            invokes.launch { sendResult(invokeId, LinkResult.error("command must be a string"), receipt) }
-            return
-        }
-        if (command == "device.guide") {
-            invokes.launch {
-                sendResult(invokeId, LinkResult.ok(buildJsonObject {
-                    put("format", JsonPrimitive("markdown"))
-                    put("guide", JsonPrimitive(guide))
-                }), receipt)
-            }
-            return
-        }
-        // Runs up to its first suspension right here, so the handler takes its place in the command queue in
-        // the order Muse sent the invokes, before the next frame is read.
-        invokes.launch(start = CoroutineStart.UNDISPATCHED) {
-            invocations.begin(); try {
-            val result = try {
-                val request = if (command in GadgetTools.mutations && "operation_id" !in params) {
-                    // Only deduplicate exact retransmissions inside this connection. IDs may restart on reconnect.
-                    val key = java.util.UUID.nameUUIDFromBytes((invocationScope + invokeId).toByteArray())
-                    JsonObject(params + ("operation_id" to JsonPrimitive("link-$key")))
-                } else params
-                withInvocation(receipt) { onInvoke(command, request) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                LinkResult.error(e.message ?: "command failed")
-            }
-            sendResult(invokeId, result, receipt)
-            } finally { invocations.end() }
-        }
+        InvocationRunner.launch(
+            invokes, invocations, invokeId, message.string("command"),
+            message.obj("params") ?: JsonObject(emptyMap()),
+            invocationScope, connectionGeneration, guide, audit, onInvoke, ::sendResult,
+        )
     }
     private suspend fun sendResult(invokeId: String, result: JsonObject, receipt: ((JsonObject, Boolean) -> Unit)?) {
         val message = LinkResult.fitted(invokeId, result)
+        val ctx = receipt as? InvocationContext
         var sent = false
         val started = System.nanoTime()
         try {
-            val bytes = sendControl(message)
-            (receipt as? InvocationContext)?.replyBytes = bytes
+            val (bytes, queueMs) = sendControl(message)
+            ctx?.replyBytes = bytes
+            ctx?.sendQueueMs = queueMs
             sent = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // The socket is gone; the read loop ends the session.
         } finally {
-            (receipt as? InvocationContext)?.sendMs = (System.nanoTime()-started)/1_000_000
+            ctx?.sendMs = (System.nanoTime() - started) / 1_000_000
             runCatching { receipt?.invoke(message, sent) }
         }
     }
@@ -323,14 +302,18 @@ class GadgetSession(
         /** Noise handshake timeout (matches the iPhone's 20 s). */
         const val HANDSHAKE_TIMEOUT_MS = 20_000L
         private const val REFUSAL_WAIT_MS = 2_000L
+        private val nextGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     }
-    private suspend fun sendControl(message: JsonObject): Int {
+    private suspend fun sendControl(message: JsonObject): Pair<Int, Long> {
         val t = transport ?: throw MuseNoiseException.Protocol("not connected")
         val framed = MuseControlFraming.encode(message)
         if (framed.size > MuseControlFraming.MAX_CONTROL_MESSAGE_BYTES) throw MuseNoiseException.PayloadTooLarge(framed.size)
+        val waitStart = System.nanoTime()
+        var queueMs = 0L
         sendLock.withLock {
+            queueMs = (System.nanoTime() - waitStart) / 1_000_000
             t.encryptBodyChunk(controlStreamId, framed, MuseServiceType.GADGET).forEach { socket.send(it) }
         }
-        return framed.size
+        return framed.size to queueMs
     }
 }

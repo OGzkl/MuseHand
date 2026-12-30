@@ -30,20 +30,71 @@ data class Interaction(val text: String, val kind: String?, val options: List<St
 /** Count distinct list identities, never infer a saved note from scroll distance. */
 class CollectionProgress {
     private val keys = mutableSetOf<String>()
+    private val candidates = mutableSetOf<String>()
     var target: Int? = null
+        private set
+    var hasCollectionIntent = false
+        private set
+    var attempted = false
         private set
     var uncertain = false
         private set
     val count get() = keys.size
+    val candidateCount get() = candidates.size
+
     fun goal(text: String) {
-        val number = Regex("""(?:前\s*|top\s*|收集\s*|整理\s*)(\d{1,3})(?!\d)|(\d{1,3})\s*(?:部电影|条记录|本书|首歌)""",
-            RegexOption.IGNORE_CASE).find(text)?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
-        number?.toIntOrNull()?.takeIf { it in 1..500 }?.let { target=it }
+        // Ordinal lookups ("找第10项", "打开第3条", "看第5部") are NOT collection goals.
+        val stripped = ORDINAL_LOOKUP.replace(text, " ")
+        val explicitVerb = COLLECTION_VERB.containsMatchIn(stripped)
+        val match = TARGET_NUMBER.find(stripped)
+        val number = match?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
+        val hasRangePrefix = match != null && RANGE_PREFIX.containsMatchIn(match.value)
+        if (number != null && number in 1..500 && (explicitVerb || hasRangePrefix || number >= 2)) {
+            target = number
+            hasCollectionIntent = true
+        }
     }
+
     fun add(scope: String, ids: List<String>, ambiguous: Boolean): Int {
-        val before=count
+        attempted = true
+        val before = count
         uncertain = uncertain || ambiguous
-        for (key in ids) if (keys.size<500 && key.matches(Regex("[a-f0-9-]{18}"))) keys.add("$scope/$key")
-        return count-before
+        val cleanScope = scope.trim()
+        for (raw in ids) {
+            val key = raw.trim()
+            if (keys.size < 500 && key.matches(HEX_KEY)) keys.add("$cleanScope/$key")
+        }
+        return count - before
+    }
+
+    fun observeCandidates(scope: String, ids: List<String>, ambiguous: Boolean = false) {
+        if (ambiguous) uncertain = true
+        val cleanScope = scope.trim()
+        for (raw in ids) {
+            val key = normalizeKey(raw) ?: continue
+            if (candidates.size < 500) candidates.add("$cleanScope/$key")
+        }
+    }
+
+    /** True when a collection target is active and confirmed evidence is missing, short, or uncertain. */
+    fun isMissing(): Boolean {
+        val want = target ?: return false
+        if (!hasCollectionIntent) return false
+        return count < want || uncertain
+    }
+
+    private fun normalizeKey(raw: String): String? {
+        val t = raw.trim()
+        if (t.isEmpty()) return null
+        if (t.matches(HEX_KEY)) return t
+        return if (t.length in 2..160) t else null
+    }
+
+    companion object {
+        private val HEX_KEY = Regex("[a-f0-9-]{18}")
+        private val ORDINAL_LOOKUP = Regex("""(?:找|看|打开|点|点击|进入|选|选择|查|查看)?\s*(?:排名)?第\s*\d{1,3}\s*(?:个|条|项|部|本|首|位|名|页|行)?""")
+        private val COLLECTION_VERB = Regex("""收集|采集|整理|列出|汇总|记录|统计|总结|比价|榜单|排名|保存|collect|list|gather|compare|ranking""", RegexOption.IGNORE_CASE)
+        private val RANGE_PREFIX = Regex("""^(?:前|top|收集|采集|整理|列出|汇总)""", RegexOption.IGNORE_CASE)
+        private val TARGET_NUMBER = Regex("""(?:前\s*|top\s*|收集\s*|采集\s*|整理\s*|列出\s*|汇总\s*)(\d{1,3})(?!\d)|(\d{1,3})\s*(?:部电影|条记录|条|项|本书|首歌|个商品|家店)""", RegexOption.IGNORE_CASE)
     }
 }
