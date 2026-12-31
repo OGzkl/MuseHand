@@ -19,10 +19,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import gg.ogzkl.musehand.R
-import gg.ogzkl.musehand.ui.theme.Key
 import gg.ogzkl.musehand.ui.theme.Module
+import gg.ogzkl.musehand.ui.theme.MuseSegmentedControl
 import gg.ogzkl.musehand.ui.theme.SectionHeading
-import gg.ogzkl.musehand.ui.theme.Signal
 
 object Language {
     private fun prefs(context: Context) = context.getSharedPreferences("language", Context.MODE_PRIVATE)
@@ -58,19 +57,18 @@ fun LanguagePicker(code: String = "01") {
     val language = LocalConfiguration.current.locales[0].language.takeIf { it in listOf("zh", "ja") } ?: "en"
     SectionHeading(code, stringResource(R.string.details_language))
     Module {
-        ActionGroup(3, Modifier.selectableGroup()) { item ->
-            for ((tag, label) in listOf("zh" to R.string.language_chinese, "en" to R.string.language_english, "ja" to R.string.language_japanese)) {
+        MuseSegmentedControl(
+            options = listOf(
+                "zh" to stringResource(R.string.language_chinese),
+                "en" to stringResource(R.string.language_english),
+                "ja" to stringResource(R.string.language_japanese),
+            ),
+            selectedValue = language,
+            onSelect = { tag ->
                 val active = language == tag
-                Key(
-                    stringResource(label),
-                    onClick = {
-                        Language.choose(context, tag)
-                        if (!active && Build.VERSION.SDK_INT < 33) activity?.recreate()
-                    },
-                    modifier = item.semantics { selected = active },
-                    fill = if (active) Signal.hero else null,
-                )
-            }
-        }
+                Language.choose(context, tag)
+                if (!active && Build.VERSION.SDK_INT < 33) activity?.recreate()
+            },
+        )
     }
 }

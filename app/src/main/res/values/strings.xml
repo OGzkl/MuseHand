@@ -94,7 +94,7 @@
     <string name="step_pair_title">Pair with Muse</string>
     <string name="step_pair_body">Choose Mac or Windows to scan a Muse Pair QR code. USB, Bluetooth and file import are also available.</string>
     <string name="step_button_title">Your Muse avatar</string>
-    <string name="step_button_body">Tap to take over during a task. Afterward, tap the small avatar to talk or hold to open MuseHand or hide it.</string>
+    <string name="step_button_body">Tap to take over during a task. Afterward, tap the small avatar to talk. Hold and slide up to open MuseHand or down to hide the avatar. Release to confirm.</string>
     <string name="task_stop_hint">Tap the chat avatar to stop this task or the floating avatar to pause control.</string>
     <string name="app_search">Search apps or packages</string>
     <string name="no_matching_apps">No matching apps</string>

@@ -131,7 +131,7 @@ internal class ReadPolicy(private val device: PhoneActions, private val clock: C
 
 internal fun ScreenSnapshot.checkSafety() {
     if (ScreenSafety.privateWindow(visiblePackages, packageName)) throw HumanRequired("private_window")
-    if (items.any { it.password }) throw HumanRequired("password_field")
+    if (items.any { it.password }) throw HumanRequired("password_field", OwnerRecovery.authChallenge(this))
     if (protectedContent) throw HumanRequired("protected_content")
-    if (ScreenSafety.risky(items)) throw HumanRequired("risk_prompt")
+    if (ScreenSafety.risky(items)) throw HumanRequired("risk_prompt", OwnerRecovery.authChallenge(this))
 }

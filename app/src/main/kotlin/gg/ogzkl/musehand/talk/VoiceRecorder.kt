@@ -20,10 +20,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 /** One spoken note: 16 kHz mono PCM until the speaker goes quiet, the length limit, or [finishNow]. */
-class VoiceRecorder(private val context: Context) {
+class VoiceRecorder(private val context: Context, private val onLevel: (Float) -> Unit = {}) {
     class Note(val pcm: ShortArray, val heardSpeech: Boolean)
 
     @Volatile private var finish = false
+
+    // Reset before publishing LISTENING so a second tap survives IO dispatch.
+    fun prepare() { finish = false }
 
     fun finishNow() {
         finish = true
@@ -33,9 +36,8 @@ class VoiceRecorder(private val context: Context) {
 
     /** Null when the microphone could not be opened (no permission, or another app holds it). */
     @SuppressLint("MissingPermission")
-    suspend fun record(onTail: () -> Unit = {}): Note? = withContext(Dispatchers.IO) {
+    suspend fun record(held: Boolean = false, onTail: () -> Unit = {}): Note? = withContext(Dispatchers.IO) {
         if (!permitted()) return@withContext null
-        finish = false
         val rate = MuseVoiceNote.RATE
         val block = rate / 10
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -73,15 +75,17 @@ class VoiceRecorder(private val context: Context) {
                 kept += chunk
                 totalSamples += chunk.size
                 val done = detector.feed(chunk)
+                onLevel(detector.inputLevel)
                 if (speechDetectedAt < 0 && detector.heardSpeech) speechDetectedAt = totalSamples
                 if (!warmed && !done && detector.heardSpeech &&
                     detector.trailingSilence >= rate*(pause.quietSeconds-0.45).coerceAtLeast(0.6)) {
                     warmed=true
                     onTail()
                 }
-                if (done) break
+                if (done && (!held || totalSamples >= rate * VoiceEndDetector.MAX_SECONDS)) break
             }
         } finally {
+            onLevel(0f)
             runCatching { noiseSuppressor?.release() }
             runCatching { recorder.stop() }
             recorder.release()

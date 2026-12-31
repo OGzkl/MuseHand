@@ -2,7 +2,7 @@
     <string name="muse_welcome">こんにちは、%1$s です。\n何をお手伝いしましょうか？</string>
     <string name="dock_open">MuseHand を開く</string>
     <string name="dock_hide">アバターを非表示</string>
-    <string name="dock_hint">タップで会話、長押しでメニュー</string>
+    <string name="dock_hint">タップで会話。長押しして上にスライドで開く、下で非表示。離すと確定します。</string>
     <string name="end_done">操作が終了しました。エラーの報告はありません。</string>
     <string name="end_failed">一部の操作に失敗しました。画面をご確認ください。</string>
     <string name="end_stop">操作を停止しました。</string>

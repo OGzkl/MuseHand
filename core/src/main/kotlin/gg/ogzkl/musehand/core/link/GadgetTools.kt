@@ -25,6 +25,7 @@ object GadgetTools {
     private const val RESULT =
         " Reuse texts; verify exec_status and expect_*. Replan on loop_warning."
 
+    private val executionBudgets = mutableMapOf<String, Int>()
     val commands: JsonObject = buildJsonObject {
         tool("camera.capture", "Capture a JPEG of the screen (Android 11+) for icons or images.", 30000,
             optional = {
@@ -150,7 +151,7 @@ object GadgetTools {
     val names: Set<String> = commands.keys
 
     fun timeoutSeconds(command: String): Double? =
-        commands[command]?.jsonObject?.get("timeout_ms")?.jsonPrimitive?.int?.let { it / 1000.0 }
+        executionBudgets[command]?.let { it / 1000.0 }
 
     private fun JsonObjectBuilder.tool(
         name: String,
@@ -188,7 +189,10 @@ object GadgetTools {
                     param("region", "string", "Vertical third: top, middle, bottom.")
                 }
             })
-            put("timeout_ms", JsonPrimitive(timeoutMs))
+            // Keep queue and execution budgets unchanged. Reserve time for the human on the wire.
+            executionBudgets[name] = timeoutMs
+            val reserve = if (name.startsWith("device.")) 0L else gg.ogzkl.musehand.core.command.OWNER_WAIT_MS
+            put("timeout_ms", JsonPrimitive(minOf(120_000L, timeoutMs + reserve)))
         })
     }
 

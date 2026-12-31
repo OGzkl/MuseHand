@@ -17,6 +17,9 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import gg.ogzkl.musehand.a11y.PilotAccessibilityService
 import gg.ogzkl.musehand.museHand
+import gg.ogzkl.musehand.ui.perf.UiPerfMonitor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Setup progress read from the live state each time (as the iPhone's SetupProgress), never from stored flags. */
 data class SetupState(
@@ -31,6 +34,22 @@ data class SetupState(
     val essentials: Boolean get() = agreed && accessibility && paired
 
     companion object {
+        /** Fast in-memory snapshot for initial composition without Binder IPC stalls (P0-10). */
+        fun readFast(context: Context): SetupState = SetupState(
+            agreed = context.museHand.prefs.agreed.value,
+            accessibility = PilotAccessibilityService.current != null,
+            microphone = granted(context, Manifest.permission.RECORD_AUDIO),
+            notifications = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                granted(context, Manifest.permission.POST_NOTIFICATIONS),
+            battery = false,
+            paired = context.museHand.pairing.paired.value,
+        )
+
+        /** Full live system-service query executed off the UI thread (P0-10). */
+        suspend fun readAsync(context: Context): SetupState = withContext(Dispatchers.IO) {
+            UiPerfMonitor.trace("Root.setup") { read(context) }
+        }
+
         fun read(context: Context): SetupState {
             val power = context.getSystemService(PowerManager::class.java)
             return SetupState(

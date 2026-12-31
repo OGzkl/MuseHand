@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [日本語](README.ja.md) · [指令参考](docs/API-REFERENCE.md) · [项目结构](docs/STRUCTURE.md)
 
-**15.14**（版本号 170） · [更新日志](CHANGELOG.md)
+**15.17**（版本号 173） · [更新日志](CHANGELOG.md)
 
 > **从 15.9 升级请先备份。** 15.10 更换正式签名，无法覆盖安装。卸载会清除应用本地数据，请先导出记录，再卸载旧版、安装新版并重新配对和授权。
 

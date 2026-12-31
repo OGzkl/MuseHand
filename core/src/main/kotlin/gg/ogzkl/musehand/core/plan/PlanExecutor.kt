@@ -203,10 +203,9 @@ class PlanExecutor(
         val signature = TreeSignature.of(fresh)
         if (!visited.add(Triple(signature, target.centerX.toInt(), target.centerY.toInt()))) throw Stop(Reason.NO_EFFECT)
         val isFormSave = form.hasWrittenFields() && PlanObligations.isSaveAction(labels)
-        if (search.hasActiveQuery() && labels.any { ScreenText.fold(it) in setOf("搜索", "查找", "search", "検索") } &&
-            phone.taskAdvice?.isSubmitForbidden(fresh.packageName, search.currentQuery()?.query) == true
-        ) {
-            phone.diagnostics?.mark("local_stop", "submit_forbidden_by_user")
+        val tapVerdict = SubmitGuard.checkTap(phone, fresh, target, labels, fresh.packageName)
+        if (tapVerdict is SubmitVerdict.Blocked) {
+            SubmitGuard.recordBlocked(phone, tapVerdict)
             throw Stop(Reason.POLICY)
         }
         baseline = signature; check()

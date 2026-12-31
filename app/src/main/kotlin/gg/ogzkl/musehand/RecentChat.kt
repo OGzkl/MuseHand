@@ -11,27 +11,56 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import gg.ogzkl.musehand.ui.perf.UiPerfMonitor
 import org.json.JSONArray
 
 internal data class ChatLine(val id: String, val at: Long, val mine: Boolean, val text: String, val notice: Boolean = false)
+
+internal sealed interface ChatRestoreState {
+    data object Loading : ChatRestoreState
+    data object Empty : ChatRestoreState
+    data class Ready(val messages: List<ChatLine>) : ChatRestoreState
+}
 
 /** A single writer orders restore, partial transcript updates, expiry and deletion. */
 internal class RecentChat(context: Context, private val key: () -> SecretKey, fileName: String = "recent-chat-v1") {
     private val file = AtomicFile(File(context.noBackupFilesDir, fileName))
     private val state = MutableStateFlow<List<ChatLine>>(emptyList())
     val lines = state.asStateFlow()
+    private val restore = MutableStateFlow<ChatRestoreState>(ChatRestoreState.Loading)
+    val restoreState = restore.asStateFlow()
     private val events = Channel<ChatLine?>(Channel.UNLIMITED)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private fun publish(next: List<ChatLine>) {
+        state.value = next
+        restore.value = if (next.isEmpty()) ChatRestoreState.Empty else ChatRestoreState.Ready(next)
+    }
+
     init {
         scope.launch {
-            val saved = runCatching { load() }.getOrDefault(emptyList()).map {
-                if (!it.mine && "[[hatch_widget:" in it.text) it.copy(text =
-                    gg.ogzkl.musehand.core.muse.Interaction.parse(it.text).text.ifBlank { context.getString(R.string.widget_manual) })
-                else it
+            val saved = UiPerfMonitor.trace("Chat.restore") {
+                runCatching { load() }.getOrDefault(emptyList()).map {
+                    if (!it.mine && "[[hatch_widget:" in it.text) it.copy(text =
+                        gg.ogzkl.musehand.core.muse.Interaction.parse(it.text).text.ifBlank { context.getString(R.string.widget_manual) })
+                    else it
+                }
             }
-            state.value = recent(saved, System.currentTimeMillis())
-            if (saved.size != state.value.size) save()
+            var initial = saved
+            var queuedChanged = false
+            while (true) {
+                val buffered = events.tryReceive()
+                if (!buffered.isSuccess) break
+                queuedChanged = true
+                val line = buffered.getOrNull()
+                initial = if (line == null) emptyList() else {
+                    val index = initial.indexOfFirst { it.id == line.id }
+                    if (index < 0) initial + line else initial.toMutableList().apply { set(index, line) }
+                }
+            }
+            val restored = recent(initial, System.currentTimeMillis())
+            publish(restored)
+            if (saved.size != restored.size || queuedChanged) save()
             while (isActive) {
                 val oldest = state.value.minOfOrNull { it.at }
                 val incoming = if (oldest == null) events.receiveCatching() else
@@ -50,7 +79,7 @@ internal class RecentChat(context: Context, private val key: () -> SecretKey, fi
                 }
                 val trimmed = recent(next, System.currentTimeMillis())
                 if (trimmed != state.value || incoming != null && line == null) {
-                    state.value = trimmed
+                    publish(trimmed)
                     save()
                 }
             }

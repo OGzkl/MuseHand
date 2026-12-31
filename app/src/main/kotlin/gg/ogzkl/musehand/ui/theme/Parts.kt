@@ -5,6 +5,7 @@ package gg.ogzkl.musehand.ui.theme
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,10 +17,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -46,24 +49,36 @@ fun Lamp(color: Color, lit: Boolean = true, modifier: Modifier = Modifier, size:
     }
 }
 
-/** A panel on the body: a lighter plate with rounded corners holding one group of controls. */
+/** A panel on the body: an elevated warm plate with crisp hairline rim holding one group of controls. */
 @Composable
 fun Module(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val palette = LocalPalette.current
+    val shape = ContinuousShape(Radius.module)
+    val rim = if (palette.dark) Color.White.copy(alpha = 0.08f) else palette.hairline.copy(alpha = 0.88f)
+    val shadowTint = if (palette.dark) Color.Black.copy(alpha = 0.30f) else Color(0xFF3A3026).copy(alpha = 0.09f)
     Column(
         modifier
             .fillMaxWidth()
-            .background(LocalPalette.current.surface, ContinuousShape(Radius.module))
+            .shadow(1.5.dp, shape, ambientColor = shadowTint, spotColor = shadowTint)
+            .background(palette.surface, shape)
+            .border(0.75.dp, rim, shape)
             .padding(LocalLayout.current.panelPadding),
         verticalArrangement = Arrangement.spacedBy(Space.s),
         content = content,
     )
 }
 
-/** A group's heading: a fixed lowercase code ("01  language") and its title in the reader's language. */
+/** A group's heading: quiet refined section label with clean vertical rhythm. */
 @Composable
 fun SectionHeading(code: String, title: String, modifier: Modifier = Modifier) {
-    Text(title, modifier.padding(top = Space.xl, bottom = Space.s, start = Space.xs)
-        .semantics { heading() }, style = MuseType.headline, color = LocalPalette.current.ink)
+    Text(
+        title,
+        modifier
+            .padding(top = Space.xl, bottom = Space.s, start = Space.s)
+            .semantics { heading() },
+        style = MuseType.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+        color = LocalPalette.current.ink2,
+    )
 }
 
 /** "01" on a dark tab, numbering setup steps. */
@@ -94,26 +109,46 @@ fun StatusRow(name: String, ok: Boolean, value: String, onOff: String, raw: Stri
     }
 }
 
-/** A row that leaves the app or opens another page: the title and a small ↗ or › key cap. */
+/** A row that leaves the app or opens another page: title, optional value badge, and a rounded › cap. */
 @Composable
-fun ActionRow(title: String, onClick: () -> Unit, outward: Boolean = true, enabled: Boolean = true) {
+fun ActionRow(
+    title: String,
+    onClick: () -> Unit,
+    outward: Boolean = true,
+    enabled: Boolean = true,
+    badge: String? = null,
+) {
     val palette = LocalPalette.current
+    val capShape = RoundedCornerShape(10.dp)
     Row(
         Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 46.dp)
             .padding(vertical = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s),
     ) {
-        Text(title, style = MuseType.note, color = if (enabled) palette.ink else palette.ink2, modifier = Modifier.weight(1f))
+        Text(
+            title,
+            style = MuseType.note,
+            color = if (enabled) palette.ink else palette.ink2.copy(alpha = 0.55f),
+            modifier = Modifier.weight(1f),
+        )
+        if (!badge.isNullOrBlank()) {
+            Text(
+                badge,
+                style = MuseType.small,
+                color = palette.ink2.copy(alpha = if (enabled) 0.82f else 0.5f),
+            )
+        }
         Text(
             if (outward) "↗" else "›",
             style = MuseType.mono,
-            color = palette.ink,
+            color = if (enabled) palette.ink2 else palette.ink2.copy(alpha = 0.4f),
             modifier = Modifier
-                .background(palette.key, ContinuousShape(6.dp))
-                .padding(horizontal = 7.dp, vertical = 3.dp)
+                .background(palette.key.copy(alpha = if (palette.dark) 0.72f else 0.85f), capShape)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
                 .clearAndSetSemantics { },
         )
     }

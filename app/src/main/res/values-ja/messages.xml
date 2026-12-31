@@ -1,5 +1,11 @@
 <resources>
     <string name="text_hint">Muse にメッセージ</string>
+    <string name="text_hint_hold">入力、または長押しで話す</string>
+    <string name="voice_hold_listening">離して送信 · 上にスライドで取消</string>
+    <string name="voice_hold_cancel">離して取消 · 戻して送信</string>
     <string name="text_failed">返信を確認できません。再送する前に会話を確認してください。</string>
     <string name="text_busy">接続と処理状況を確認してください。</string>
+    <string name="chat_clear_action">この端末のチャットを消去</string>
+    <string name="chat_clear_empty">履歴なし</string>
+    <string name="page_switch_desc">ホームと設定を切り替え</string>
 </resources>

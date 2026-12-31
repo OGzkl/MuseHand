@@ -116,6 +116,8 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     override fun eventMetrics(): Map<String, Long> = service?.eventMetricsSnapshot().orEmpty()
     override fun lastStructuralMs() = service?.lastStructuralMs ?: lastEventMs()
     override fun lastEventMs() = service?.lastEventMs ?: 0L
+    override fun ownerDecision() = service?.actionGuard?.decision ?: gg.ogzkl.musehand.core.command.OwnerDecision.NONE
+    override suspend fun ownerSnapshot() = snapshot()
     override suspend fun awaitChange(clock: Clock, after: Long, timeoutMs: Long) {
         val events = service?.changes ?: return clock.sleep(timeoutMs)
         kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { events.first { it > after } }

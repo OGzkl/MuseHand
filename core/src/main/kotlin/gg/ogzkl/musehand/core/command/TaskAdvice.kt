@@ -17,36 +17,44 @@ class TaskAdvice(
     internal val pendingWrite = PendingWrite(); private val evidence = GoalEvidence()
     fun hasPendingWrites(): Boolean = pendingWrite.pendingCount() > 0
     private var swipePolicy = SwipePolicy()
-    private var rating = false; private var writing = false; private var collecting = false; private var active = false; private var returning = false;     private var stage = "opening"; private var cmd = ""; private var goalAt = 0L; private var scope = ""
+    private var rating = false; private var writing = false; private var collecting = false; private var active = false; private var returning = false; private var stage = "opening"; private var cmd = ""; private var goalAt = 0L; private var scope = ""
     private var filterEvidence: FilterEvidence? = null; private var sortEpoch = 0L; private var sawDefaultFilter = false
     private var prior = emptySet<String>(); private var gaps = 0; private var swipes = 0
-    private val seen = mutableSetOf<String>(); private var lastHint = ""; private var issued = 0L
+    private val seen = mutableSetOf<String>(); private val limitCooldowns = CooldownBook()
     private var filters = emptySet<String>()
     private val batches = BatchAdvice(); private var searching = false; private var prepared: PreparedEditor? = null
     private var submitted: String? = null; private var submittedAt = 0L; private var submittedPkg: String? = null
     private var filledText: String? = null; private var filledPkg: String? = null; private var filledWindow = -1; private var filledAt = 0L
     private var intent: NoteIntent? = null; private var sourcePackage: String? = null; private var collected = emptySet<String>()
     private val notePersistence = NotePersistence(); private var unverifiedPlan: String? = null; private var planTime = 0L
+    private var goalRev = 0L; private var retryRev = 0L
+    private val submitState = SubmitConstraintState()
+
     private fun capabilityStage(cap: String): RolloutStage =
         if (!enabled(cap)) RolloutStage.OFF else (stageProvider?.invoke(cap) ?: RolloutStage.ENABLED).let { if (it == RolloutStage.ENABLED && !enabled("apply_$cap")) RolloutStage.SHADOW_COMPARE else it }
     internal fun adaptive() = enabled("adaptive_list")
     internal fun feature(key: String) = enabled(key)
-    @Synchronized internal fun swipePolicy(): SwipePolicy = swipePolicy
-    @Synchronized internal fun filterEvidence(): FilterEvidence? = filterEvidence
-    @Synchronized internal fun filledQueryText(): String? = filledText
+    @Synchronized internal fun isActive(): Boolean = active; @Synchronized internal fun swipePolicy(): SwipePolicy = swipePolicy
+    @Synchronized internal fun filterEvidence(): FilterEvidence? = filterEvidence; @Synchronized internal fun filledQueryText(): String? = filledText
+    @Synchronized internal fun goalRevision(): Long = goalRev; @Synchronized internal fun retryRevision(): Long = retryRev
+    @Synchronized internal fun constraint(): SubmitConstraint = submitState.constraint
+    @Synchronized internal fun bindTask(taskId: Long, turnId: Long = 0L) = submitState.bindTask(taskId, turnId)
+    @Synchronized internal fun recordDeclinedAction(pkg: String?, windowId: Int, label: String, summaryDigest: String?) = submitState.declined.record(pkg, windowId, label, summaryDigest, goalRev)
+    @Synchronized internal fun isActionDeclined(pkg: String?, windowId: Int, label: String, summaryDigest: String?): Boolean = active && submitState.declined.isDeclined(pkg, windowId, label, summaryDigest, goalRev)
+    @Synchronized internal fun clearDeclined() = submitState.declined.clear(); @Synchronized internal fun hasFilledQueryIn(pkg: String?): Boolean = active && filledPkg != null && (pkg == null || filledPkg == pkg)
     private fun explicitSwipeLegacyBlock(): Boolean = swipePolicy.intent == SwipeIntent.REQUIRED
     private fun allowsSearchStage(): Boolean {
         if (!active || !searching || !enabled("task_advice")) return false
         return when (capabilityStage("explicit_swipe_policy")) {
             RolloutStage.ENABLED -> true
-            RolloutStage.SHADOW_COMPARE -> {
-                if (explicitSwipeLegacyBlock()) onShadowDiff?.invoke("explicit_swipe_policy", "blocked", "search_allowed")
-                !explicitSwipeLegacyBlock()
-            }
+            RolloutStage.SHADOW_COMPARE -> { if (explicitSwipeLegacyBlock()) onShadowDiff?.invoke("explicit_swipe_policy", "blocked", "search_allowed"); !explicitSwipeLegacyBlock() }
             RolloutStage.OFF -> !explicitSwipeLegacyBlock()
         }
     }
-    @Synchronized internal fun batch(s: ScreenSnapshot, state: String?, out: MutableMap<String, JsonElement>, phone: PhoneActions, now: Long): Boolean {
+    @Synchronized internal fun batch(
+        s: ScreenSnapshot, state: String?, out: MutableMap<String, JsonElement>, phone: PhoneActions, now: Long,
+        onCommit: (((Boolean) -> Unit) -> Unit)? = null,
+    ): Boolean {
         if (!active || !enabled("task_advice") || !enabled("batch_hint") || !enabled("stage_batch")) return false
         val swipeStage = capabilityStage("explicit_swipe_policy")
         if (swipeStage != RolloutStage.ENABLED && explicitSwipeLegacyBlock()) {
@@ -55,21 +63,21 @@ class TaskAdvice(
         }
         if (capabilityStage("single_advice") != RolloutStage.ENABLED || capabilityStage("plan_advice") != RolloutStage.ENABLED) {
             if (capabilityStage("single_advice") == RolloutStage.SHADOW_COMPARE && batches.currentQuery() != null) onShadowDiff?.invoke("single_advice", "suppressed", "query_available")
-            if (capabilityStage("plan_advice") == RolloutStage.SHADOW_COMPARE) batches.shadow(s,state,phone,now,canPrepareSearch(),explicitSwipeLegacyBlock(),feature("live_search_verify"))
+            if (capabilityStage("plan_advice") == RolloutStage.SHADOW_COMPARE) batches.shadow(s, state, phone, now, canPrepareSearch(), explicitSwipeLegacyBlock(), feature("live_search_verify"))
             return false
         }
-        return batches.offer(s, state, out, phone, now, canPrepareSearch(), swipePolicy.intent == SwipeIntent.REQUIRED, feature("live_search_verify"))
+        return batches.offer(s, state, out, phone, now, canPrepareSearch(), swipePolicy.intent == SwipeIntent.REQUIRED, feature("live_search_verify"), onCommit)
     }
-    @Synchronized internal fun retrySearch() { if (canPrepareSearch()) batches.retry() }
-    @Synchronized internal fun takeEditor(): PreparedEditor? {
-        val value = prepared; prepared = null
-        return value?.takeIf { canPrepareSearch() }
-    }
+    @Synchronized internal fun retrySearch() { if (canPrepareSearch()) { batches.retry(); retryRev++ } }
+    @Synchronized internal fun takeEditor(): PreparedEditor? { val value = prepared; prepared = null; return value?.takeIf { canPrepareSearch() } }
     @Synchronized internal fun canPrepareSearch(): Boolean = allowsSearchStage() && enabled("local_search")
-    @Synchronized internal fun isSubmitForbidden(pkg: String?, query: String? = null): Boolean = active && !batches.isSubmitAuthorized() && (pkg == null || filledPkg == null || filledPkg == pkg) && (query == null || batches.currentQuery() == null || SearchEditGuard.normalizeSpaces(query).equals(SearchEditGuard.normalizeSpaces(batches.currentQuery()!!), true))
-    @Synchronized internal fun filledQuery(pkg: String?, text: String, window: Int, now: Long) {
-        if (active && searching && pkg != null && text.length in 1..128) {
-            filledText = text; filledPkg = pkg; filledWindow = window; filledAt = now
+    @Synchronized internal fun isSubmitForbidden(pkg: String?, query: String? = null): Boolean = submitState.isSubmitForbidden(active, filledPkg, batches.currentQuery(), pkg, query)
+    @Synchronized internal fun evaluateEnterSubmit(pkg: String?, windowId: Int, query: String?, field: TextField?, effect: ActionEffect): SubmitVerdict = submitState.evaluateEnter(active, goalRev, filledPkg, batches.currentQuery(), pkg, query, effect)
+    @Synchronized internal fun evaluateTapSubmit(pkg: String?, windowId: Int, effect: ActionEffect, snap: ScreenSnapshot?): SubmitVerdict = submitState.evaluateTap(active, filledPkg, batches.currentQuery(), pkg, effect, snap)
+    @Synchronized internal fun filledQuery(pkg: String?, text: String, window: Int, now: Long, fieldKey: String? = null) {
+        if (active && pkg != null && text.length in 1..128) {
+            if (searching || submitState.constraint.forbidden) { filledText = text; filledPkg = pkg; filledWindow = window; filledAt = now }
+            submitState.onFilled(pkg, text, window, fieldKey)
         }
     }
     @Synchronized internal fun committedQuery(pkg: String?, text: String, now: Long) {
@@ -81,8 +89,7 @@ class TaskAdvice(
     @Synchronized internal fun confirmPage(progress: Boolean, d: InputDiagnostics?) { swipePolicy = swipePolicy.confirmPage(progress, d) }
     @Synchronized internal fun recordSwipeStop(reason: String, d: InputDiagnostics? = null) { if (reason.isNotBlank()) { swipePolicy = swipePolicy.copy(stopReason = reason); d?.mark("swipe_stop_reason", reason) } }
     @Synchronized internal fun searchFeedback(s: ScreenSnapshot, phone: PhoneActions, now: Long): String? {
-        if (!active || !enabled("task_advice") || s.incomplete || s.protectedContent ||
-            s.items.any { it.password } || ScreenSafety.risky(s.items)) return null
+        if (!active || !enabled("task_advice") || s.incomplete || s.protectedContent || s.items.any { it.password } || ScreenSafety.risky(s.items)) return null
         val swipeStage = capabilityStage("explicit_swipe_policy")
         if (swipeStage != RolloutStage.ENABLED && explicitSwipeLegacyBlock()) {
             if (swipeStage == RolloutStage.SHADOW_COMPARE) onShadowDiff?.invoke("explicit_swipe_policy", "feedback_blocked", "feedback_allowed")
@@ -126,10 +133,8 @@ class TaskAdvice(
         d?.mark("list_semantic_distinct", titles.size)
         if (intent?.readOnly != true) return
         if (pkg != sourcePackage) collected = emptySet()
-        sourcePackage = pkg
-        collected = (collected + titles).take(500).toSet()
-        d?.mark("list_observed_total", collected.size)
-        d?.mark("list_overlap_uncertain", gaps > 0 || uncertain > 0)
+        sourcePackage = pkg; collected = (collected + titles).take(500).toSet()
+        d?.mark("list_observed_total", collected.size); d?.mark("list_overlap_uncertain", gaps > 0 || uncertain > 0)
     }
     @Synchronized internal fun note(pkg: String?, text: String, d: InputDiagnostics?, now: Long, isTitle: Boolean = false) {
         if (!active || pkg == null) return
@@ -139,9 +144,8 @@ class TaskAdvice(
         val ranks = numbered.map { it.groupValues[1].toInt() }
         d?.mark("note_numbered", ranks.size)
         d?.mark("note_count_match", target > 0 && ranks == (1..target).toList() && numbered.map { it.groupValues[2].trim() }.distinct().size == target)
-        if (!isTitle) evidence.compare(text,d)
-        notePersistence.recordDraft(pkg, text, now, isTitle)
-        d?.mark("note_stage", notePersistence.stage.wire)
+        if (!isTitle) evidence.compare(text, d)
+        notePersistence.recordDraft(pkg, text, now, isTitle); d?.mark("note_stage", notePersistence.stage.wire)
     }
     @Synchronized internal fun noteSubmitAction(pkg: String?, label: String?, now: Long, d: InputDiagnostics?) {
         if (!active) return
@@ -169,7 +173,7 @@ class TaskAdvice(
     }
     @Synchronized internal fun readback(s: ScreenSnapshot, now: Long, d: InputDiagnostics?) {
         if (!active || s.incomplete || s.protectedContent || s.items.any { it.password || it.dialogPart != null }) return
-        if (!evidence.observe(s,d)) return
+        if (!evidence.observe(s, d)) return
         notePersistence.observePreEditList(s); notePersistence.verifyScreen(s, now, d)
     }
     @Synchronized fun reset() {
@@ -178,15 +182,15 @@ class TaskAdvice(
         filledText = null; filledPkg = null; filledWindow = -1; filledAt = 0L
         intent = null; sourcePackage = null; collected = emptySet(); notePersistence.reset(); unverifiedPlan = null
         target = 0; swipePolicy = SwipePolicy(); rating = false; writing = false; collecting = false; active = false; returning = false
-        filters = emptySet(); stage = "opening"; cmd = ""; sortEpoch = 0L; sawDefaultFilter = false; clearPage()
+        filters = emptySet(); stage = "opening"; cmd = ""; sortEpoch = 0L; sawDefaultFilter = false
+        submitState.reset(); goalRev++; clearPage()
     }
-    private fun clearPage() {
-        filterEvidence = null; scope = ""; prior = emptySet(); gaps = 0; swipes = 0; seen.clear(); lastHint = ""
-    }
+    private fun clearPage() { filterEvidence = null; scope = ""; prior = emptySet(); gaps = 0; swipes = 0; seen.clear(); limitCooldowns.clear() }
     @Synchronized fun goal(text: String, count: Int?, continuing: Boolean = false) {
-        pendingWrite.clear(); active = true; prepared = null
+        pendingWrite.clear(); active = true; prepared = null; goalRev++
         val priorQuery = batches.currentQuery()
-        searching = batches.goal(text, continuing); evidence.capture(text,batches.currentQuery())
+        searching = batches.goal(text, continuing); evidence.capture(text, batches.currentQuery())
+        submitState.onGoal(text, continuing, goalRev, batches.currentQuery())
         if (!continuing || !searching || priorQuery != batches.currentQuery() || Regex("联系人|好友|群聊|电影").containsMatchIn(text)) {
             contacts = searching && Regex("联系人|好友|contacts?", RegexOption.IGNORE_CASE).containsMatchIn(text)
             submitted = null; submittedPkg = null; filledText = null; filledPkg = null; filledWindow = -1; filledAt = 0L
@@ -206,8 +210,8 @@ class TaskAdvice(
     @Synchronized fun begin(command: String, d: InputDiagnostics?, params: JsonObject = JsonObject(emptyMap())) {
         if (active && System.nanoTime() - goalAt > 900_000_000_000L) reset()
         if (swipePolicy.pendingPage) swipePolicy = swipePolicy.confirmPage(false, d)
-        if (command !in setOf("phone.screen","phone.wait")) pendingWrite.clear()
-        cmd = command; evidence.publish(d,active,::capabilityStage)
+        if (command !in setOf("phone.screen", "phone.wait")) pendingWrite.clear()
+        cmd = command; evidence.publish(d, active, ::capabilityStage)
         if (command != "phone.type" && command != "phone.screen") prepared = null
         if (!active || !enabled("task_advice")) return
         if (command in setOf("phone.open", "phone.back", "phone.tap", "phone.home", "phone.run")) { sortEpoch++; clearPage() }
@@ -215,9 +219,8 @@ class TaskAdvice(
             val from = (params["from_y"] as? JsonPrimitive)?.doubleOrNull
             val to = (params["to_y"] as? JsonPrimitive)?.doubleOrNull
             val up = if (from != null && to != null) from < to else params["direction"] == JsonPrimitive("up")
-            if (up != returning) { prior = emptySet(); swipes = 0; lastHint = "" }
-            returning = up
-            d?.mark("swipe_requested", true)
+            if (up != returning) { prior = emptySet(); swipes = 0; limitCooldowns.clear() }
+            returning = up; d?.mark("swipe_requested", true)
         } else if (command != "phone.screen") returning = false
         stage = when {
             command == "phone.type" -> "writing"; command == "phone.read_list" -> "collecting"
@@ -232,10 +235,14 @@ class TaskAdvice(
             swipePolicy.remainingCount?.let { mark("remaining_swipes", it) }
             swipePolicy.stopReason?.let { mark("swipe_stop_reason", it) }
             mark("target_items", target); mark("destination_note", writing)
+            if (submitState.constraint.forbidden) mark("submit_constraint_rev", submitState.constraint.revision)
         }
         intent?.let { d?.mark("note_intent", it.name.lowercase()) }
     }
-    @Synchronized internal fun attach(s: ScreenSnapshot, out: MutableMap<String, JsonElement>, policy: OwnerPolicy, phone: PhoneActions, now: Long): Boolean {
+    @Synchronized internal fun attach(
+        s: ScreenSnapshot, out: MutableMap<String, JsonElement>, policy: OwnerPolicy, phone: PhoneActions, now: Long,
+        onCommit: (((Boolean) -> Unit) -> Unit)? = null,
+    ): Boolean {
         if (!active || !enabled("task_advice") || cmd !in setOf("phone.screen", "phone.tap", "phone.swipe", "phone.open")) return false
         val d = phone.diagnostics; val blocksSwipe = swipePolicy.blocksAutoCollection
         fun skip(reason: String): Boolean { d?.mark("recommendation_skip", reason); return collecting || blocksSwipe }
@@ -269,7 +276,8 @@ class TaskAdvice(
         if (collecting && !filterOk) {
             if (blocksSwipe) return skip(if (swipePolicy.intent == SwipeIntent.REQUIRED) "explicit_swipes" else "swipe_ambiguous")
             stage = "filtering"; d?.mark("task_stage", stage)
-            val err = FilterVerifier.offerFilterPlan(s, pkg, window, nodes, labels, rating, filters, enabled("batch_hint"), { limited(it, now) }, d, out)
+            val err = FilterVerifier.offerFilterPlan(s, pkg, window, nodes, labels, rating, filters, enabled("batch_hint"),
+                limited = { limitCooldowns.isCoolingDown(it, now) }, d = d, out = out, onEmit = { limitCooldowns.stage(it, now, onCommit) })
             return if (err == null && "plan_hint" in out) true else skip(err ?: "filters_unconfirmed")
         }
         if (!collecting) return false
@@ -308,7 +316,8 @@ class TaskAdvice(
         if (target > 0 && seen.size >= target) return skip("count_needs_verification")
         d?.mark("collection_eligible", true)
         if (!enabled("collection_hint")) return skip("collection_disabled")
-        if (limited("$scope/$target/" + (swipes >= 2) + "/" + (gaps > 0), now)) return skip("deduplicated")
+        val collectionKey = "$scope/$target/" + (swipes >= 2) + "/" + (gaps > 0)
+        if (limitCooldowns.isCoolingDown(collectionKey, now)) return skip("deduplicated")
         val n = if (target > 0) (if (gaps > 0) target else target - seen.size + keys.size).coerceIn(1, 160) else 20
         val moves = ((n + anchors.size - 2) / (anchors.size - 1)).coerceIn(1, 12)
         out["collection_hint"] = buildJsonObject {
@@ -321,12 +330,8 @@ class TaskAdvice(
                 put("max_items", n); put("max_scrolls", moves); put("timeout_ms", (2000 + 1500 * moves).coerceAtMost(20000))
             })
         }
-        d?.mark("collection_hint", true)
+        d?.mark("collection_hint", true); limitCooldowns.stage(collectionKey, now, onCommit)
         return true
-    }
-    private fun limited(key: String, now: Long): Boolean {
-        if (key == lastHint && now - issued in 0L until 12000L) return true
-        lastHint = key; issued = now; return false
     }
     internal companion object { fun stableIdentity(text: String, semantic: Boolean): String = CardModel.identity(text, semantic) }
 }

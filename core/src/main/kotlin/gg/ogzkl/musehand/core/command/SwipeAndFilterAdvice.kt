@@ -242,6 +242,7 @@ internal object FilterVerifier {
         s: ScreenSnapshot, pkg: String, window: Int, nodes: List<ScreenItem>, labels: Map<String, Int>,
         rating: Boolean, filters: Set<String>, batchEnabled: Boolean,
         limited: (String) -> Boolean, d: InputDiagnostics?, out: MutableMap<String, JsonElement>,
+        onEmit: (String) -> Unit = {},
     ): String? {
         val pair = when {
             rating && labels["排序"] == 1 && labels["高分优先"] == null -> "排序" to "高分优先"
@@ -257,13 +258,15 @@ internal object FilterVerifier {
         if (!label.enabled || (!label.clickable && parent == null)) return "target_not_clickable"
         d?.mark("plan_parent", !label.clickable); d?.mark("run_eligible", true)
         if (!batchEnabled) return "batch_disabled"
-        if (limited("$pkg/$window/$pair")) return "deduplicated"
+        val limitKey = "$pkg/$window/$pair"
+        if (limited(limitKey)) return "deduplicated"
         val plan = JsonArray(listOf("tap" to pair.first, "see" to pair.second).map { (a, t) ->
             buildJsonObject { put("action", a); put("label", t) }
         }).toString()
         if (runCatching { StructuredPlan.parse(plan) }.isFailure) return "invalid_plan"
         out["plan_hint"] = buildJsonObject { put("command", "phone.run"); put("only_if_requested", true); put("plan", plan) }
         d?.mark("hint_kind", "tap_check")
+        onEmit(limitKey)
         return null
     }
 

@@ -50,6 +50,14 @@ data class TextField(
     val readOnlyRebound: Boolean = false,
     /** True when rich-text child paragraphs could not be read cleanly; never overwrite unknown content. */
     val incomplete: Boolean = false,
+    /** True when the widget supports multi-line text editing (Enter may insert a newline rather than submit). */
+    val multiLine: Boolean = false,
+    /** Optional view resource ID for semantic submit vs newline classification. Never exported. */
+    val resourceId: String? = null,
+    /** Optional IME Enter action label (e.g. "Search", "Send", "Next") from ACTION_IME_ENTER. */
+    val imeActionLabel: String? = null,
+    /** Optional hint/placeholder text for semantic classification. */
+    val hint: String? = null,
 )
 
 /**
@@ -112,6 +120,9 @@ interface PhoneActions {
 
     fun preview():ScreenSnapshot? = null
     suspend fun snapshot(): ScreenSnapshot?
+    /** Fresh local read, bypassing speculative observations while the owner is in control. */
+    suspend fun ownerSnapshot(): ScreenSnapshot? = snapshot()
+    fun ownerDecision(): OwnerDecision = OwnerDecision.NONE
 
     /** Returns how the tap went out (`click_action` or `gesture`), or null when it could not be delivered. */
     suspend fun tap(x: Double, y: Double, kind: TapKind, target: ScreenItem?): String?

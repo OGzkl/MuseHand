@@ -1,14 +1,16 @@
 package gg.ogzkl.musehand.ui.home
 
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
 import gg.ogzkl.musehand.AppStatus.Link
 import gg.ogzkl.musehand.core.cue.TalkPhase
 import gg.ogzkl.musehand.ui.HomePanel
@@ -39,7 +41,9 @@ class HomeShots {
         }
         compose.onNodeWithText("Message 59").assertIsDisplayed()
         compose.onNodeWithTag("home-avatar").assertIsDisplayed()
-        compose.onNodeWithText("Clear").performClick()
+        compose.onNodeWithText("Clear").assertDoesNotExist()
+        compose.onNode(hasScrollAction()).performScrollToKey("__clear_history__")
+        compose.onNodeWithText("Clear local chat").performClick()
         compose.onNodeWithText("Clear local chat?").assertIsDisplayed()
         assertEquals(false, cleared)
         compose.onNodeWithText("Cancel").performClick()

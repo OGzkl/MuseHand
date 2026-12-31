@@ -27,7 +27,9 @@ object AdviceSignature {
     }
 
     fun plan(encoded: String): String? = runCatching { arguments(parseDevicePlan(encoded)) }.getOrNull()
-    fun typed(text: String, label: String?) = digest(listOf("fill", "1", label.orEmpty(), text))
+    fun typed(text: String, label: String?, enter: Boolean? = null): String =
+        if (enter == null) digest(listOf("fill", "1", label.orEmpty(), text))
+        else digest(listOf("fill", "1", label.orEmpty(), text, if (enter) "enter:1" else "enter:0"))
     fun list(params: JsonObject): String = digest(listOf("package", "container", "direction", "max_items",
         "max_scrolls", "timeout_ms", "stop_text", "item_key", "resume_after").map { params[it]?.toString().orEmpty() })
 }

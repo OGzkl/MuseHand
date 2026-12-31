@@ -11,6 +11,8 @@ import gg.ogzkl.musehand.core.cue.TalkPhase
 import gg.ogzkl.musehand.cue.Notifications
 import gg.ogzkl.musehand.link.PairingStore
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** Process-wide state shared by the services and the UI (they run in one process). */
 class MuseHandApp : Application() {
@@ -74,6 +76,13 @@ class AppStatus {
     val textInFlight = MutableStateFlow(false)
     /** Muse is acting on the phone: from its first command of a job until the finished notice. */
     val working = MutableStateFlow(false)
+    // Visual feedback only. Never treat a chat acknowledgement as physical device work.
+    internal val pendingMuse = PendingMuse()
+    internal val showingWork get() = working.value || pendingMuse.accepted.value
+    internal val workDisplay = combine(working, pendingMuse.accepted) { active, accepted ->
+        active || accepted
+    }.distinctUntilChanged()
+    @Volatile var micLevel = 0f
     val devicePhase = MutableStateFlow(DevicePhase.IDLE)
     val taskPhase = MutableStateFlow(TaskUiPhase.IDLE)
     /** A finished notice shown inside the app while it is in front, instead of a notification. */

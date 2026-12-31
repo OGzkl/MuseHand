@@ -111,10 +111,12 @@ class WorkNotifier(private val context: Context) : CommandListener {
             outcome.reset()
             gg.ogzkl.musehand.a11y.PilotAccessibilityService.current?.messages?.clear()
             status.trace.tasks.begin(nowMs)
+            // Switch directly from the dock before begin() clears its visibility.
+            status.working.value = true
+            status.pendingMuse.clear()
             journal.begin()
         }
         journal.stateMachine.onCallExecuting(callKey, nowMs, isJob = true)
-        status.working.value = true
         publishPhase()
         if (began && canNotify()) {
             manager.cancel(Notifications.ID_RESULT)
@@ -290,7 +292,7 @@ class WorkNotifier(private val context: Context) : CommandListener {
                 )
                 journal.finish(TaskEnd.WAITING_INPUT)
                 cue = WorkCue()
-                status.working.value = false
+                status.working.value = independent.values.any { it }
                 status.taskPhase.value = TaskUiPhase.WAITING_USER
                 lastNotice = null
                 manager.cancel(Notifications.ID_WORK)
@@ -326,7 +328,7 @@ class WorkNotifier(private val context: Context) : CommandListener {
             )
             journal.finish(reason)
             cue = WorkCue()
-            status.working.value = false
+            status.working.value = independent.values.any { it }
             status.taskPhase.value = TaskUiPhase.ENDED
             lastNotice = null
             manager.cancel(Notifications.ID_WORK)
@@ -373,6 +375,7 @@ class WorkNotifier(private val context: Context) : CommandListener {
 
     /** The owner pressed Stop / Pause / Lost: synchronizes through the same single terminal latch (#03). */
     internal fun stopped(reason: TaskEnd = TaskEnd.STOP) = synchronized(lock) {
+        status.pendingMuse.clear()
         if (cue.isWorking && journal.stateMachine.commitTerminal(TaskStateMachine.State.INTERRUPTED, reason.name)) {
             context.museHand.evaluation.decision(
                 reason.name, outcome.resolve(false).name, outcome.pendingCount,

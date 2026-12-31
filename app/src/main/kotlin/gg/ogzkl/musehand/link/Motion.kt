@@ -19,7 +19,7 @@ internal class Motion(app: MuseHandApp) {
         MuseMotionPolicy.available(link, policy.paused)
     }.distinctUntilChanged()
 
-    val overlay = combine(videos, available, status.working) { files, ready, working ->
+    val overlay = combine(videos, available, status.workDisplay) { files, ready, working ->
         MuseMotionPolicy.overlay(files, ready, working)
     }.distinctUntilChanged()
 

@@ -86,7 +86,7 @@
     <string name="step_pair_title">与 Muse 配对</string>
     <string name="step_pair_body">如果电脑上运行的是 pair.cmd，请连接 USB 数据线，选择下方入口，再选“在本机使用 Muse”。</string>
     <string name="step_button_title">Muse 悬浮头像</string>
-    <string name="step_button_body">操作中轻点悬浮头像即可接管。结束后头像会缩到屏幕边缘，轻点继续对话，长按可打开 MuseHand 或隐藏悬浮球。</string>
+    <string name="step_button_body">操作中轻点悬浮头像即可接管。结束后轻点贴边头像继续对话，长按后上滑打开 MuseHand，下滑隐藏悬浮球，松手确认。</string>
     <string name="task_stop_hint">轻点聊天头像停止任务，轻点悬浮头像暂停并接管</string>
     <string name="app_search">搜索应用名称或包名</string>
     <string name="no_matching_apps">没有匹配的应用</string>

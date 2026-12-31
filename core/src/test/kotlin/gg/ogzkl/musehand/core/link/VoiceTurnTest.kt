@@ -113,7 +113,9 @@ class VoiceTurnTest {
         val (vm, session) = connected()
         val heard = mutableListOf<String>()
         val replies = mutableListOf<String>()
-        val turn = VoiceTurn(session, { heard += it }, { replies += it }, nowMs = { testScheduler.currentTime })
+        var accepted = false
+        val turn = VoiceTurn(session, { heard += it }, { replies += it }, nowMs = { testScheduler.currentTime },
+            onAccepted = { accepted = true })
         val outcome = async { turn.run(chat, "gadget-abc123", ShortArray(160)) }
 
         val subscribe = vm.requests.receive()
@@ -131,9 +133,11 @@ class VoiceTurnTest {
         val half = row("""{"type":"event","session_id":"$chat","payload":{"event":"message.user","message_id":"m1","text":"メモを開いて"}}""")
         vm.sendFrame(MuseServiceFrame(subscribe.streamId, Payload.Body(MuseBodyChunk(quick + half.copyOf(20), false))))
         vm.sendFrame(MuseServiceFrame(subscribe.streamId, Payload.Body(MuseBodyChunk(half.copyOfRange(20, half.size), false))))
+        assertEquals(false, accepted)
         vm.sendFrame(MuseServiceFrame(note.streamId, Payload.Response(MuseApplicationResponse(200,
             body = ack.encodeToByteArray(), endBody = true))))
         testScheduler.advanceTimeBy(1_000)
+        assertTrue(accepted)
         vm.sendFrame(MuseServiceFrame(subscribe.streamId, Payload.Body(MuseBodyChunk(
             row("""{"type":"event","session_id":"$chat","payload":{"event":"message.assistant","message_id":"a1","reply_to_message_id":"m1","display_text":"開きました。"}}"""), false))))
 
@@ -152,7 +156,8 @@ class VoiceTurnTest {
             assertEquals(subscription, sub.request.body.decodeToString())
             vm.sendFrame(MuseServiceFrame(sub.streamId, Payload.Response(MuseApplicationResponse(200))))
         }
-        val refused = async { VoiceTurn(session, {}, {}, nowMs = { testScheduler.currentTime }).run(chat, "gadget-abc123", ShortArray(16)) }
+        val refused = async { VoiceTurn(session, {}, {}, nowMs = { testScheduler.currentTime },
+            onAccepted = { error("Refused note cannot start visual feedback") }).run(chat, "gadget-abc123", ShortArray(16)) }
         open()
         val note = vm.requests.receive()
         vm.sendFrame(MuseServiceFrame(note.streamId, Payload.Response(MuseApplicationResponse(429, endBody = true))))

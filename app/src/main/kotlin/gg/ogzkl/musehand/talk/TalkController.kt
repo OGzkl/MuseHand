@@ -22,6 +22,7 @@ import gg.ogzkl.musehand.core.link.VoiceTurn
 import gg.ogzkl.musehand.core.link.VoiceTurnSubscriptionPolicy
 import gg.ogzkl.musehand.cue.Tones
 import gg.ogzkl.musehand.museHand
+import gg.ogzkl.musehand.ui.perf.UiPerfMonitor
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -50,7 +51,7 @@ class TalkController(
     private val pairingScope: () -> String = { "" },
 ) {
     private val status = context.museHand.status
-    private val recorder = VoiceRecorder(context)
+    private val recorder = VoiceRecorder(context) { status.micLevel = it }
     private val narration = SmartSpeech(context, scope)
     private val speechMode = context.museHand.prefs.speechMode
     internal fun onProgress(command: String) = narration.progress(command)
@@ -169,13 +170,16 @@ class TalkController(
         status.draft.compareAndSet(draft, "")
         status.taskPhase.value = TaskUiPhase.WAITING_MUSE
         phase(id, TalkPhase.SENDING)
-        scope.launch { runCatching { if (turns.get() == id && !app.prefs.policy.value.paused) prepareSending() } }
-        val identity = app.journal.startDialogue(pairingScope(), live.connectionGeneration)
-        if (!identity.continuing) onTaskChanged(identity.taskId)
-        app.journal.goals(message, identity.continuing)
         app.chat.add(message, mine = true)
-        launchTurn(id) {
+        scope.launch { runCatching { if (turns.get() == id && !app.prefs.policy.value.paused) prepareSending() } }
+        launchTurn(id) { displayToken ->
             var accepted = false
+            val identity = UiPerfMonitor.trace("Chat.submit") {
+                val created = app.journal.startDialogue(pairingScope(), live.connectionGeneration)
+                if (!created.continuing) onTaskChanged(created.taskId)
+                app.journal.goals(message, created.continuing)
+                created
+            }
             val evaluation = app.evaluation.submit(message, identity.continuing, triggerUptime, triggerElapsed, identity.taskId)
             val capped = AtomicBoolean(false)
             var outcome = "FAILED"
@@ -195,6 +199,7 @@ class TalkController(
                         onAccepted = accepted@{
                             if (turns.get() != id) return@accepted
                             accepted = true
+                            status.pendingMuse.accept(displayToken)
                             phase(id, TalkPhase.THINKING)
                         },
                         finalObservation = { hasNoFurtherEvidenceSource(id, identity) },
@@ -245,22 +250,25 @@ class TalkController(
     }
 
     @Synchronized fun finishListeningNow() {
-        if (status.talk.value == TalkPhase.LISTENING) recorder.finishNow()
+        val current = status.talk.value
+        if (current == TalkPhase.LISTENING || current == TalkPhase.PREPARING) recorder.finishNow()
     }
 
     @Synchronized private fun phase(id: Int, next: TalkPhase) {
         if (turns.get() == id) status.talk.value = next
     }
 
-    private fun launchTurn(id: Int, block: suspend () -> Unit) {
+    private fun launchTurn(id: Int, block: suspend (Any) -> Unit) {
+        val displayToken = status.pendingMuse.begin()
         narration.start(id)
         context.museHand.journal.listening = false
         status.awaitingNextTool.value = false
         status.quietTurn.value = false
         status.turnComplete.value = false
-        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { block() }
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { block(displayToken) }
         turn = job
         job.invokeOnCompletion {
+            status.pendingMuse.finish(displayToken)
             status.trace.tasks.endTurn(id)
             synchronized(this) {
                 if (turn === job) {
@@ -277,6 +285,7 @@ class TalkController(
     }
 
     @Synchronized fun cancelCurrent() {
+        status.pendingMuse.clear()
         if (turn?.isActive == true) invalidate()
         turns.incrementAndGet()
         turn?.cancel()
@@ -311,22 +320,33 @@ class TalkController(
         narration.shutdown()
     }
 
-    private fun startTurn(steering: Boolean = false) {
+    @Synchronized internal fun beginHold(release: kotlinx.coroutines.CompletableDeferred<Boolean>) {
+        if (release.isCompleted || status.textInFlight.value || status.working.value ||
+            status.talk.value != TalkPhase.IDLE || context.museHand.prefs.policy.value.paused) return
+        startTurn(hold = release)
+    }
+
+    private fun startTurn(steering: Boolean = false, hold: kotlinx.coroutines.CompletableDeferred<Boolean>? = null) {
         val id = turns.incrementAndGet()
         if (steering || status.working.value) onSteer()
         else if (turn?.isActive == true) invalidate()
         turn?.cancel()
         if (steering) status.textInFlight.value = false
-        launchTurn(id) {
+        recorder.prepare()
+        hold?.invokeOnCompletion {
+            synchronized(this) { if (turns.get() == id) recorder.finishNow() }
+        }
+        phase(id, TalkPhase.PREPARING)
+        launchTurn(id) { displayToken ->
             try {
-                runTurn(id)
+                runTurn(id, displayToken, hold)
             } finally {
                 audio.abandonAudioFocusRequest(listenFocus)
             }
         }
     }
 
-    private suspend fun runTurn(id: Int) {
+    private suspend fun runTurn(id: Int, displayToken: Any, hold: kotlinx.coroutines.Deferred<Boolean>?) {
         phase(id, TalkPhase.PREPARING)
         if (!recorder.permitted()) return tell(R.string.talk_no_mic)
         val app = context.museHand
@@ -355,9 +375,19 @@ class TalkController(
         }
         var preheat: Job? = null
         val note = try {
-            recorder.record {
+            recorder.record(held = hold != null) {
                 if (app.evaluation.capabilityEnabled("tail_preheat")) {
                     preheat = scope.launch { runCatching { if (valid()) prepareSending() } }
+                }
+            }.also { recorded ->
+                if (recorded != null && hold != null) {
+                    audio.abandonAudioFocusRequest(listenFocus)
+                    if (!hold.await()) {
+                        recorded.pcm.fill(0)
+                        preheat?.cancel()
+                        preopened.getAndSet(null)?.close("hold cancelled")
+                        return
+                    }
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -426,6 +456,9 @@ class TalkController(
                     keepListening = { pendingWork(id, identity) },
                     milestone = { milestone(id, identity, evaluation, it, capped) },
                     finalObservation = { identity == app.journal.currentIdentity && app.journal.noteListReached },
+                    onAccepted = {
+                        if (valid() && identity == app.journal.currentIdentity) status.pendingMuse.accept(displayToken)
+                    },
                     subscriptionNeed = { subscriptionNeed(id, identity) },
                     onHeard = heard@{ heard ->
                         if (!valid()) return@heard

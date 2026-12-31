@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1930" android:viewportHeight="1930">
+    <!-- Match the inset artwork, leaving a clear gap around the ball at launcher sizes. -->
+    <group android:translateX="338" android:translateY="338">
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M163,806 C164,737 224,551 303,471 C350,423 406,397 461,397 C535,397 582,453 582,543 C654,412 748,336 857,336 C940,336 1006,378 1032,421 C1049,449 1033,470 998,467 C909,459 877,470 835,516 C781,574 761,679 797,712 C831,744 882,694 930,650 C979,605 1028,586 1061,594 C1091,602 1082,625 1060,652 C987,742 969,884 822,884 C725,884 668,800 685,674 C638,738 621,887 533,887 C464,887 447,824 464,748 C481,674 513,554 458,554 C390,554 363,723 329,806 C312,857 275,891 231,891 C183,891 161,856 163,806 Z" />
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M1007,482 A49,49 0,1 1,1007,580 A49,49 0,1 1,1007,482 Z" />
+    </group>
+</vector>

@@ -40,7 +40,7 @@ internal object PaymentStop {
         val settings = PendingIntent.getActivity(context, ID, SettingsLinks.accessibility(), PendingIntent.FLAG_IMMUTABLE)
         val body = context.getString(R.string.payment_stop_body)
         manager.notify(ID, Notification.Builder(context, Notifications.CHANNEL_RESULT)
-            .setSmallIcon(R.drawable.ic_talk)
+            .setSmallIcon(R.drawable.ic_notification_musehand)
             .setContentTitle(context.getString(R.string.payment_stop_title))
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))

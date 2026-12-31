@@ -134,6 +134,10 @@ internal class ActionCommands(
             owner().paused || owner().blocksAny(phone.visiblePackages())) return fail("screen changed before tap")
         val beforeInputEpoch = if (focus) phone.inputEpoch() else 0L
         if (focus && referenced != null) { onTarget(referenced); if (SearchRegion.focused(referenced,snap,phone,beforeFocus)) return LinkResult.ok(JsonObject(emptyMap())) }
+        if (!focus) (SubmitGuard.checkTap(phone, snap, target, listOfNotNull(p.label()), snap.packageName) as? SubmitVerdict.Blocked)?.let {
+            SubmitGuard.recordBlocked(phone, it)
+            return results.finish(start, before, SubmitGuard.blockedFields(it), error = SubmitGuard.blockedError(it))
+        }
         val via = phone.tap(goal.x, goal.y, kind, if (control==null) target else control.item.copy(guardedClick=true)) ?: return fail("tap failed: the touch could not be delivered")
         val fields = mapOf(
             "tapped_x" to JsonPrimitive(goal.x.roundToInt()),
@@ -162,7 +166,12 @@ internal class ActionCommands(
         val start = clock.nowMs()
         val via = when (action) {
             is KeyAction.Global -> if (phone.global(action.action)) "global_action" else null
-            KeyAction.Enter -> phone.focusedField()?.let { phone.enter(it) }
+            KeyAction.Enter -> phone.focusedField()?.let { field ->
+                (SubmitGuard.checkEnter(phone, field, null) as? SubmitVerdict.Blocked)?.let {
+                    SubmitGuard.recordBlocked(phone, it); return results.finish(start, before, SubmitGuard.blockedFields(it, name), error = SubmitGuard.blockedError(it))
+                }
+                phone.enter(field)
+            }
             else -> phone.key(action, phone.focusedField())
         } ?: return fail("key failed: $name is not available on this screen (is a text field focused?)")
         return results.finish(start, before, mapOf("key" to JsonPrimitive(name), "via" to JsonPrimitive(via)), expect = Expectation.from(p))
@@ -173,13 +182,8 @@ internal class ActionCommands(
         val stroke = p.string("direction")?.let { dir ->
             SwipeGeometry.direction(dir, size.x, size.y) ?: return fail("unknown direction: $dir (use down, up, left, right)")
         } ?: run {
-            val fx = p.number("from_x")
-            val fy = p.number("from_y")
-            val tx = p.number("to_x")
-            val ty = p.number("to_y")
-            if (fx == null || fy == null || tx == null || ty == null) {
-                return fail("phone.swipe requires direction or from_x/from_y/to_x/to_y")
-            }
+            val fx = p.number("from_x"); val fy = p.number("from_y"); val tx = p.number("to_x"); val ty = p.number("to_y")
+            if (fx == null || fy == null || tx == null || ty == null) return fail("phone.swipe requires direction or from_x/from_y/to_x/to_y")
             SwipeGeometry.clamp(Point(fx, fy), size.x, size.y) to SwipeGeometry.clamp(Point(tx, ty), size.x, size.y)
         }
         val before = results.signatureWithAnchors()
@@ -189,15 +193,12 @@ internal class ActionCommands(
             p.int("duration_ms")?.takeIf { it in 90..1500 && it.toDouble()==p.number("duration_ms") }?.toLong()
                 ?: return fail("invalid duration_ms")
         phone.diagnostics?.mark("gesture_ms",duration)
-        if (!phone.swipe(from.x, from.y, to.x, to.y, duration, p.flag("fling") == true)) {
-            return fail("swipe failed: the gesture could not be delivered")
-        }
+        if (!phone.swipe(from.x, from.y, to.x, to.y, duration, p.flag("fling") == true)) return fail("swipe failed: the gesture could not be delivered")
         return results.finish(start, before, expect = Expectation.from(p), scrollDirection = p.string("direction") ?: if (kotlin.math.abs(from.y-to.y)>kotlin.math.abs(from.x-to.x)) { if (from.y>to.y) "down" else "up" } else "horizontal")
     }
 
     suspend fun back(p: Params = Params(JsonObject(emptyMap()))): JsonObject {
-        val before = results.signature()
-        val start = clock.nowMs()
+        val before = results.signature(); val start = clock.nowMs()
         if (!phone.global(GlobalAction.BACK)) return fail("back failed: Android refused the Back action")
         return results.finish(start, before, expect = Expectation.from(p))
     }

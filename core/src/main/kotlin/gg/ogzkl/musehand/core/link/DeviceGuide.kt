@@ -33,7 +33,7 @@ object DeviceGuide {
         ## Coach & safety
         - Guide mode: screen → phone.highlight(ref,observation_id,hint) → owner acts → fresh screen. Never inject input.
         - Uncertain delivery? Query phone.operation; never replay writes. Resume only trailing WAIT/SEE in same window.
-        - Fresh `operation_id` per write. Payment/password/OTP/permission require owner (`human_required`). Respect `owner_declined`. Re-read on `unexpected_app_switch`/`steering_interrupted`.
+        - Fresh `operation_id` per write. Payment/password/OTP/permission require owner (`human_required`). Respect `owner_declined`. On owner_handled use phone.screen now, verify and continue without replay. Re-read on `unexpected_app_switch`/`steering_interrupted`.
         - Use dp from top left. No lock screen control. Check device.health if not ready.
     """.trimIndent()
 }

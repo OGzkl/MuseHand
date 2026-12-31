@@ -28,7 +28,10 @@ class CursorTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             var ready = false
             val face = gg.ogzkl.musehand.a11y.MuseCompanion(service) { ready }
+            val front = service.museHand.status.appInFront
+            val originalFront = front.value
             try {
+                front.value = false
                 face.update(true, idle, true)
                 assertFalse(face.isAttachedToWindow)
                 ready = true
@@ -39,15 +42,43 @@ class CursorTest {
                 face.update(true, idle, true)
                 assertTrue(face.isAttachedToWindow)
                 val normal = face.layoutParams.width
+                front.value = true
+                face.update(true, idle, true)
+                assertFalse(face.isAttachedToWindow)
+                assertTrue(service.museHand.status.working.value)
+                front.value = false
+                face.update(true, idle, true)
+                assertTrue(face.isAttachedToWindow)
                 service.museHand.journal.dock.value = true
+                front.value = true
+                face.update(true, idle, false)
+                assertFalse(face.isAttachedToWindow)
+                assertTrue(service.museHand.journal.dock.value)
+                front.value = false
                 face.update(true, idle, false)
                 assertTrue(face.isAttachedToWindow)
                 assertTrue(face.layoutParams.width in 1 until normal)
+                val dockWidth = face.layoutParams.width
+                fun touch(action: Int, y: Float) {
+                    val event = android.view.MotionEvent.obtain(0L, 500L, action, 20f, y, 0)
+                    try { assertTrue(face.onTouchEvent(event)) } finally { event.recycle() }
+                }
+                touch(android.view.MotionEvent.ACTION_DOWN, 200f)
                 assertTrue(face.performLongClick())
-                service.museHand.journal.dock.value = false
+                assertTrue(face.layoutParams.width > dockWidth)
+                touch(android.view.MotionEvent.ACTION_MOVE, 500f)
+                touch(android.view.MotionEvent.ACTION_UP, 200f)
+                assertTrue(service.museHand.journal.dock.value)
+                assertEquals(dockWidth, face.layoutParams.width)
+                touch(android.view.MotionEvent.ACTION_DOWN, 200f)
+                assertTrue(face.performLongClick())
+                touch(android.view.MotionEvent.ACTION_UP, 500f)
+                assertFalse(service.museHand.journal.dock.value)
+                assertFalse(face.isAttachedToWindow)
                 face.update(true, idle, false)
                 assertFalse(face.isAttachedToWindow)
             } finally {
+                front.value = originalFront
                 service.museHand.journal.dock.value = false
                 face.update(false, idle, false)
                 face.hide()

@@ -4,19 +4,34 @@ import android.content.Context
 import android.graphics.Outline
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewOutlineProvider
+import gg.ogzkl.musehand.ui.motion.MotionEasing
+import gg.ogzkl.musehand.ui.motion.MotionTokens
+import gg.ogzkl.musehand.ui.perf.UiPerfMonitor
 import java.io.File
+import java.util.concurrent.Executors
 
-/** Video stays transparent until its first frame. Never request audio focus or keep the display awake. */
+/** Video stays transparent until its first frame. Never request audio focus or keep the display awake (P1-07, P1-08). */
 internal class MotionView(context: Context, private val loop: Boolean = false,
     private val onFinished: () -> Unit = {},
     private val onStarted: (File) -> Unit = {}) : TextureView(context), TextureView.SurfaceTextureListener {
     private var clip: File? = null
     private var player: MediaPlayer? = null
     private var visible = false
+    private var retries = 0
+    private var prepareStartNs = 0L
+    private val retry = Runnable { play() }
+
+    private fun playbackFailed() {
+        release()
+        if (loop && visible && retries < 3) {
+            postDelayed(retry, 250L shl retries++)
+        }
+    }
 
     init {
         alpha = 0f
@@ -33,24 +48,42 @@ internal class MotionView(context: Context, private val loop: Boolean = false,
         if (clip == file) return
         release()
         clip = file
+        retries = 0
         play()
     }
 
     private fun release() {
+        removeCallbacks(retry)
         animate().cancel()
         alpha = 0f
         val old = player
         player = null
-        old?.release()
+        prepareStartNs = 0L
+        if (old != null) {
+            runCatching {
+                old.setOnCompletionListener(null)
+                old.setOnErrorListener(null)
+                old.setOnPreparedListener(null)
+                old.setOnInfoListener(null)
+                old.setSurface(null)
+            }
+            // P1-07: Offload blocking MediaPlayer.release() Binder IPC off the UI thread.
+            releaseExecutor.execute {
+                UiPerfMonitor.trace("Avatar.release") {
+                    runCatching { old.release() }
+                }
+            }
+        }
     }
 
     private fun play() {
         val file = clip ?: return
-        if (!visible || player != null || !android.animation.ValueAnimator.areAnimatorsEnabled()) return
+        if (!visible || player != null || !MotionEasing.shouldAnimate()) return
         val texture = surfaceTexture ?: return
         try {
             val mp = MediaPlayer()
             player = mp
+            prepareStartNs = SystemClock.elapsedRealtimeNanos()
             val surface = Surface(texture)
             try { mp.setSurface(surface) } finally { surface.release() }
             mp.setVolume(0f, 0f)
@@ -58,7 +91,7 @@ internal class MotionView(context: Context, private val loop: Boolean = false,
             mp.setOnCompletionListener {
                 if (!loop && player === it) {
                     val ended = it
-                    animate().alpha(0f).setDuration(320L).withEndAction {
+                    animate().alpha(0f).setDuration(MotionTokens.VIDEO_END_FADE_MS.toLong()).withEndAction {
                         if (player === ended) {
                             release()
                             onFinished()
@@ -67,14 +100,26 @@ internal class MotionView(context: Context, private val loop: Boolean = false,
                 }
             }
             mp.setOnErrorListener { p, _, _ ->
-                if (player === p) release()
+                if (player === p) playbackFailed()
                 true
             }
-            mp.setOnPreparedListener { if (player === it) it.start() }
+            mp.setOnPreparedListener {
+                if (player === it) {
+                    if (prepareStartNs > 0L) {
+                        val ms = ((SystemClock.elapsedRealtimeNanos() - prepareStartNs) / 1_000_000L).coerceAtLeast(0L)
+                        UiPerfMonitor.recordDuration("Avatar.prepare", ms)
+                    }
+                    try { it.start() } catch (_: IllegalStateException) { playbackFailed() }
+                }
+            }
             mp.setOnInfoListener { p, what, _ ->
                 if (p === player && what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                    if (prepareStartNs > 0L) {
+                        val ms = ((SystemClock.elapsedRealtimeNanos() - prepareStartNs) / 1_000_000L).coerceAtLeast(0L)
+                        UiPerfMonitor.recordDuration("Avatar.firstFrame", ms)
+                    }
                     if (loop) alpha = 1f
-                    else animate().alpha(1f).setDuration(680L)
+                    else animate().alpha(1f).setDuration(MotionTokens.VIDEO_REVEAL_MS.toLong())
                         .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator()).start()
                     onStarted(file)
                     if (gg.ogzkl.musehand.BuildConfig.DEBUG)
@@ -85,7 +130,7 @@ internal class MotionView(context: Context, private val loop: Boolean = false,
             }
             mp.setDataSource(file.path)
             mp.prepareAsync()
-        } catch (_: Exception) { release() }
+        } catch (_: Exception) { playbackFailed() }
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
@@ -105,5 +150,11 @@ internal class MotionView(context: Context, private val loop: Boolean = false,
         visible = false
         release()
         super.onDetachedFromWindow()
+    }
+
+    private companion object {
+        val releaseExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "mh-player-release").apply { isDaemon = true }
+        }
     }
 }

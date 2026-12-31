@@ -187,6 +187,7 @@ class AdaptiveLayoutTest {
                 MuseHandTheme { DetailsScreen(SetupState(true,true,true,true,true,true), {}, {}, {}) }
             }
         }
+        compose.onNode(hasScrollAction()).performScrollToKey("privacy")
         compose.onNodeWithText("Blocked apps ·", substring = true).performScrollTo().performClick()
         compose.onNodeWithText("Search apps or packages").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("‹ Back").performScrollTo().performClick()
@@ -208,10 +209,13 @@ class AdaptiveLayoutTest {
     }
 
     @Test fun overlayBoundsAndProportions() {
-        assertEquals(83, AdaptiveLayout.overlayDp(360f, true))
+        assertEquals(63, AdaptiveLayout.overlayDp(360f, true))
+        assertEquals(56, AdaptiveLayout.overlayDp(240f, true))
+        assertEquals(76, AdaptiveLayout.overlayDp(840f, true))
         assertEquals(52, AdaptiveLayout.overlayDp(400f, false))
         for (width in listOf(240f, 280f, 320f, 360f, 411f, 600f, 840f, 1280f)) {
-            assertTrue(AdaptiveLayout.overlayDp(width, true) in 68..96)
+            assertTrue(AdaptiveLayout.overlayDp(width, true) in 56..76)
+            assertTrue(AdaptiveLayout.overlayDp(width, true) > AdaptiveLayout.overlayDp(width, false))
             assertTrue(AdaptiveLayout.overlayDp(width, false) in 48..60)
         }
     }

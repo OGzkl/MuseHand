@@ -22,7 +22,7 @@ class PairingService : Service() {
         super.onCreate()
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val notification = Notification.Builder(this, Notifications.CHANNEL_LINK)
-            .setSmallIcon(R.drawable.ic_talk)
+            .setSmallIcon(R.drawable.ic_notification_musehand)
             .setContentTitle(getString(R.string.pair_title))
             .setContentText(getString(R.string.mac_title))
             .setContentIntent(open)

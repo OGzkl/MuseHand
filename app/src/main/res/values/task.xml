@@ -2,7 +2,7 @@
     <string name="muse_welcome">Hi, I’m %1$s.\nWhat can I help you with today?</string>
     <string name="dock_open">Open MuseHand</string>
     <string name="dock_hide">Hide floating avatar</string>
-    <string name="dock_hint">Tap to talk, hold for options</string>
+    <string name="dock_hint">Tap to talk. Hold and slide up to open or down to hide. Release to confirm.</string>
     <string name="end_done">Phone actions finished with no reported errors.</string>
     <string name="end_failed">Some steps failed. Please check the screen.</string>
     <string name="end_stop">You stopped this task.</string>

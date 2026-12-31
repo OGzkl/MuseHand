@@ -17,6 +17,10 @@ import gg.ogzkl.musehand.R
 import gg.ogzkl.musehand.core.cue.TalkPhase
 import gg.ogzkl.musehand.link.MuseLinkService
 import gg.ogzkl.musehand.museHand
+import gg.ogzkl.musehand.ui.motion.MotionEasing
+import gg.ogzkl.musehand.ui.motion.MotionTokens
+import gg.ogzkl.musehand.ui.perf.UiPerfMonitor
+import kotlin.math.abs
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
@@ -67,8 +71,8 @@ internal class MuseCompanion(
             addAction(Intent.ACTION_USER_PRESENT)
         })
         val visibility = combine(app.prefs.agreed, app.pairing.paired, MuseLinkService.running,
-            screen) { _, _, _, _ -> Unit }
-        val control = combine(app.prefs.policy, app.status.working, app.journal.dock) { _, _, _ -> Unit }
+            screen, app.status.appInFront) { _, _, _, _, _ -> Unit }
+        val control = combine(app.prefs.policy, app.status.workDisplay, app.journal.dock, app.status.talk) { _, _, _, _ -> Unit }
         scope.launch {
             combine(visibility, control, app.status.link) { _, _, _ -> Unit }
                 .collect { refresh() }
@@ -76,6 +80,7 @@ internal class MuseCompanion(
     }
 
     fun stop() {
+        service.edgeLight.setWorking(false)
         filterKeys(false)
         scope.cancel()
         service.unregisterReceiver(receiver)
@@ -86,24 +91,162 @@ internal class MuseCompanion(
         if (parent == null) return false
         val wasVisible = alpha > 0f
         alpha = if (hidden) 0f else 1f
+        syncTicker()
         return wasVisible
     }
 
     fun hide() {
+        cancelScheduledLayoutWork()
+        ticker.stop()
         removeCallbacks(longPress)
-        menu?.dismiss()
+        guide?.let { removeView(it) }
+        guide = null
         touching = false
         moving = false
+        resetCommittedLayout()
         if (parent != null) wm.removeViewImmediate(this)
     }
 
     private var paused = false
     private var working = false
+    private var listening = false
+    private var portraitSize = 0
+    private val wave = MicWave()
     @Volatile private var touching = false
     private val shortcut = VolumeShortcut()
     private val busy get() = app.status.working.value
     internal val ownerTouching get() = touching
     private var filtering = false
+
+    // P1-02: VSync-aligned animation ticker (60 fps listening wave, 30 fps working pulse, zero idle wakeups).
+    private val ticker = OverlayTicker(
+        onTick = {
+            invalidate()
+            shouldTick()
+        },
+        minIntervalMs = {
+            if (listening) MotionTokens.OVERLAY_ACTIVE_INTERVAL_MS else MotionTokens.OVERLAY_STEADY_INTERVAL_MS
+        },
+    )
+
+    private fun shouldTick(): Boolean =
+        isAttachedToWindow && parent != null && alpha > 0f && (listening || (working && MotionEasing.shouldAnimate()))
+
+    private fun syncTicker() {
+        if (shouldTick()) ticker.start() else ticker.stop()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        syncTicker()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelScheduledLayoutWork()
+        ticker.stop()
+        super.onDetachedFromWindow()
+    }
+
+    // P1-03: Coalesce drag WindowManager updates to at most one commit per display frame + skip no-op updates.
+    private var lastCommittedX = Int.MIN_VALUE
+    private var lastCommittedY = Int.MIN_VALUE
+    private var lastCommittedW = Int.MIN_VALUE
+    private var lastCommittedH = Int.MIN_VALUE
+    private var lastCommittedFlags = Int.MIN_VALUE
+    private var layoutCommitPending = false
+    private var snapActive = false
+    private var snapStartX = 0
+    private var snapTargetX = 0
+    private var snapStartMs = 0L
+
+    private val frameLayoutCommit = Choreographer.FrameCallback {
+        layoutCommitPending = false
+        commitLayoutIfChanged()
+    }
+
+    private val snapCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!snapActive || parent == null || moving || touching || working) {
+                snapActive = false
+                return
+            }
+            val nowMs = frameTimeNanos / 1_000_000L
+            val t = ((nowMs - snapStartMs).toFloat() / MotionTokens.DOCK_SNAP_MS.toFloat()).coerceIn(0f, 1f)
+            val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+            params.x = snapStartX + ((snapTargetX - snapStartX) * eased).toInt()
+            commitLayoutIfChanged()
+            if (t < 1f) {
+                runCatching { Choreographer.getInstance().postFrameCallback(this) }
+                    .onFailure { snapActive = false }
+            } else {
+                snapActive = false
+            }
+        }
+    }
+
+    private fun resetCommittedLayout() {
+        lastCommittedX = Int.MIN_VALUE
+        lastCommittedY = Int.MIN_VALUE
+        lastCommittedW = Int.MIN_VALUE
+        lastCommittedH = Int.MIN_VALUE
+        lastCommittedFlags = Int.MIN_VALUE
+    }
+
+    private fun cancelScheduledLayoutWork() {
+        if (layoutCommitPending) {
+            layoutCommitPending = false
+            runCatching { Choreographer.getInstance().removeFrameCallback(frameLayoutCommit) }
+        }
+        if (snapActive) {
+            snapActive = false
+            runCatching { Choreographer.getInstance().removeFrameCallback(snapCallback) }
+        }
+    }
+
+    private fun commitLayoutIfChanged() {
+        if (parent == null) return
+        if (params.x == lastCommittedX && params.y == lastCommittedY &&
+            params.width == lastCommittedW && params.height == lastCommittedH &&
+            params.flags == lastCommittedFlags
+        ) return
+        lastCommittedX = params.x
+        lastCommittedY = params.y
+        lastCommittedW = params.width
+        lastCommittedH = params.height
+        lastCommittedFlags = params.flags
+        wm.updateViewLayout(this, params)
+        UiPerfMonitor.increment("Overlay.commit")
+    }
+
+    private fun scheduleLayoutCommit() {
+        if (parent == null || layoutCommitPending) return
+        layoutCommitPending = true
+        runCatching { Choreographer.getInstance().postFrameCallback(frameLayoutCommit) }
+            .onFailure {
+                layoutCommitPending = false
+                commitLayoutIfChanged()
+            }
+    }
+
+    private fun startEdgeSnap(fromX: Int, targetX: Int) {
+        if (fromX == targetX || !MotionEasing.shouldAnimate() || parent == null) {
+            params.x = targetX
+            commitLayoutIfChanged()
+            return
+        }
+        cancelScheduledLayoutWork()
+        snapActive = true
+        snapStartX = fromX
+        snapTargetX = targetX
+        snapStartMs = SystemClock.uptimeMillis()
+        params.x = fromX
+        runCatching { Choreographer.getInstance().postFrameCallback(snapCallback) }
+            .onFailure {
+                snapActive = false
+                params.x = targetX
+                commitLayoutIfChanged()
+            }
+    }
 
     private fun filterKeys(enable: Boolean) {
         if (filtering == enable) return
@@ -127,8 +270,9 @@ internal class MuseCompanion(
     }
 
     private fun takeOver() {
-        if (!busy || !linked() || app.prefs.policy.value.paused) return
+        if (!app.status.showingWork || !linked() || app.prefs.policy.value.paused) return
         app.prefs.setPaused(true)
+        if (!busy) MuseLinkService.instance?.talk?.cancelCurrent()
         app.actionGate.expireAll()
         service.edgeLight.clear()
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -147,16 +291,20 @@ internal class MuseCompanion(
         paused = app.prefs.policy.value.paused
         val enabled = screen.value && app.prefs.agreed.value && linked()
         val wasWorking = working
-        working = enabled && busy && !paused
+        working = enabled && app.status.showingWork && !paused
+        if (wasWorking != working) service.edgeLight.setWorking(working)
+        listening = enabled && !working && !paused && app.status.talk.value == TalkPhase.LISTENING
+        if (!listening) wave.reset()
         // The overlay observes only the initial outside down. It never intercepts the app's gesture.
         params.flags = if (working) flagsBase or Params.FLAG_WATCH_OUTSIDE_TOUCH else flagsBase
         filterKeys(working)
-        if (!enabled || (!working && !app.journal.dock.value)) return hide()
+        // Foreground visibility only affects the avatar, not takeover keys or task lighting.
+        if (app.status.appInFront.value || !enabled || (!working && !app.journal.dock.value)) return hide()
         if (wasWorking != working) {
             held = touching
             moving = false
             removeCallbacks(longPress)
-            menu?.dismiss()
+            endSwipe()
         }
         contentDescription = service.getString(when {
             working -> R.string.avatar_takeover
@@ -167,17 +315,23 @@ internal class MuseCompanion(
         if (parent == null) {
             try {
                 wm.addView(this, params)
+                lastCommittedX = params.x
+                lastCommittedY = params.y
+                lastCommittedW = params.width
+                lastCommittedH = params.height
+                lastCommittedFlags = params.flags
             } catch (_: WindowManager.BadTokenException) {
                 return // The service can lose its overlay token during unbind.
             }
         }
         hintIfNeeded()
+        syncTicker()
         invalidate()
     }
 
     private fun hintIfNeeded() {
-        if (!working && !position.getBoolean("dock_hint", false)) {
-            position.edit().putBoolean("dock_hint", true).apply()
+        if (!working && !position.getBoolean("dock_swipe_hint", false)) {
+            position.edit().putBoolean("dock_swipe_hint", true).apply()
             Toast.makeText(service, R.string.dock_hint, Toast.LENGTH_SHORT).show()
         }
         if (working && !position.getBoolean("voice_correct_hint", false)) {
@@ -190,10 +344,14 @@ internal class MuseCompanion(
     private fun travelHeight(height: Int) =
         (height - params.height - minOf(dp(112), height / 4)).coerceAtLeast(1)
 
-    private fun place(dx: Float = 0f, dy: Float = 0f) {
+    private var ballSize = 0
+    private var ballTop = 0
+    private fun place(dx: Float = 0f, dy: Float = 0f, deferCommit: Boolean = false) {
+        if (!deferCommit) cancelScheduledLayoutWork()
         val size = display.sizePx()
         val shortSide = minOf(size.x, size.y) / resources.displayMetrics.density
-        params.width = dp(AdaptiveLayout.overlayDp(shortSide, working))
+        portraitSize = dp(AdaptiveLayout.overlayDp(shortSide, working))
+        params.width = if (listening) (portraitSize * 1.36f).toInt() else portraitSize
         params.height = params.width
         val w = (size.x - params.width - dp(16)).coerceAtLeast(1)
         val h = travelHeight(size.y)
@@ -201,12 +359,25 @@ internal class MuseCompanion(
         fy = (fy + dy / h).coerceIn(0f, 1f)
         params.x = if (working || moving) dp(8) + (fx * w).toInt() else if (fx < .5f) 0 else size.x - params.width
         params.y = dp(8) + (fy * h).toInt()
-        if (parent != null) wm.updateViewLayout(this, params)
+        ballSize = params.width
+        ballTop = 0
+        guide?.let {
+            ballTop = minOf(params.y, (it.layoutParams.height - ballSize).coerceAtLeast(0) / 2)
+            params.y -= ballTop
+            params.width += it.layoutParams.width
+            params.height = maxOf(ballSize, it.layoutParams.height)
+            if (fx >= .5f) params.x -= it.layoutParams.width
+        }
+        if (parent != null) {
+            if (deferCommit) scheduleLayoutCommit() else commitLayoutIfChanged()
+        }
     }
 
     override fun onConfigurationChanged(config: android.content.res.Configuration) {
         super.onConfigurationChanged(config)
+        cancelScheduledLayoutWork()
         DisplayInfo.Cache.invalidate()
+        endSwipe()
         place()
     }
 
@@ -218,7 +389,7 @@ internal class MuseCompanion(
 
     /** Check the actual window after relayout, including system bar offsets. */
     suspend fun makeRoom(x: Float, y: Float, endX: Float, endY: Float): Boolean {
-        if (busy != working || paused != app.prefs.policy.value.paused) refresh()
+        if (app.status.showingWork != working || paused != app.prefs.policy.value.paused) refresh()
         if (paused || touching) return false
         if (parent == null) return true
         val loc = IntArray(2)
@@ -251,7 +422,9 @@ internal class MuseCompanion(
         setOnClickListener {
             when {
                 working -> takeOver()
-                paused -> showActions()
+                paused && canSwipe() -> openApp()
+                listening -> TalkTrigger.finishListeningNow()
+                app.status.talk.value == TalkPhase.SENDING -> Unit
                 linked() && !busy -> TalkTrigger.press(service)
             }
         }
@@ -265,34 +438,46 @@ internal class MuseCompanion(
                     Toast.makeText(service, R.string.voice_correct_unavailable, Toast.LENGTH_SHORT).show()
                 }
                 true
-            } else if (working || busy) false else {
+            } else if (!touching || !canSwipe()) false else {
                 held = true
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                showActions()
+                val hint = DockGuide(service)
+                guide = hint
+                val room = (display.sizePx().x - ballSize).coerceAtLeast(1)
+                addView(hint, LayoutParams(minOf(dp(158), room), dp(92),
+                    Gravity.CENTER_VERTICAL or (if (fx < .5f) Gravity.RIGHT else Gravity.LEFT)))
+                place()
+                invalidate()
                 true
             }
         }
     }
 
-    private var menu: DockMenu? = null
+    private var guide: DockGuide? = null
     private val longPress = Runnable {
         if (touching && !held && !moving && isAttachedToWindow) performLongClick()
     }
 
-    private fun showActions() {
-        if (menu != null || working || !linked() || !app.journal.dock.value) return
-        val actions = mutableListOf<Pair<Int, () -> Unit>>()
-        if (paused) actions.add(R.string.action_resume to {
-            if (!busy && screen.value && app.prefs.agreed.value) app.prefs.setPaused(false)
-        })
-        actions.add(R.string.dock_open to {
-            service.startActivity(Intent(service, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        })
-        actions.add(R.string.dock_hide to { app.journal.dock.value = false; refresh() })
-        val dialog = DockMenu(service, actions) { !busy && screen.value && linked() }
-        dialog.setOnDismissListener { menu = null }
-        try { dialog.show(); menu = dialog } catch (_: WindowManager.BadTokenException) { }
+    private fun openApp() {
+        service.startActivity(Intent(service, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+    }
+
+    private fun canSwipe() = !app.status.appInFront.value && !working && !busy && screen.value && linked() &&
+        app.prefs.agreed.value && app.journal.dock.value
+
+    private fun endSwipe(action: DockSwipe? = null) {
+        val hint = guide ?: return
+        guide = null
+        removeView(hint)
+        place()
+        invalidate()
+        if (!canSwipe()) return
+        when (action) {
+            DockSwipe.OPEN -> openApp()
+            DockSwipe.HIDE -> { app.journal.dock.value = false; refresh() }
+            null -> Unit
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -304,6 +489,7 @@ internal class MuseCompanion(
         touching = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                cancelScheduledLayoutWork()
                 x0 = event.rawX
                 y0 = event.rawY
                 moving = false
@@ -312,26 +498,46 @@ internal class MuseCompanion(
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                 if (event.actionMasked == MotionEvent.ACTION_UP) removeCallbacks(longPress)
-                if (held) return true
                 val dx = event.rawX - x0
                 val dy = event.rawY - y0
+                if (held) {
+                    guide?.let {
+                        val threshold = minOf(dp(36).toFloat(), y0 * .65f).coerceAtLeast(slop.toFloat())
+                        val action = DockSwipe.resolve(dx, dy, threshold)
+                        if (it.selectedAction != action && action != null)
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        it.selectedAction = action
+                        it.dragProgress = if (abs(dx) >= abs(dy) && abs(dx) > slop) 0f else (dy / threshold).coerceIn(-1f, 1f)
+                        if (event.actionMasked == MotionEvent.ACTION_UP) endSwipe(action)
+                    }
+                    return true
+                }
                 if (moving || dx * dx + dy * dy > slop * slop) {
                     removeCallbacks(longPress)
                     moving = true
-                    place(dx, dy)
+                    place(dx, dy, deferCommit = event.actionMasked == MotionEvent.ACTION_MOVE)
                     x0 = event.rawX
                     y0 = event.rawY
                 }
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     if (moving) {
+                        val releaseX = params.x
                         moving = false
-                        place()
+                        if (!working) {
+                            place(deferCommit = true)
+                            val targetX = params.x
+                            startEdgeSnap(releaseX, targetX)
+                        } else {
+                            place()
+                        }
                         position.edit().putFloat("x", fx).putFloat("y", fy).apply()
                     } else performClick()
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> {
+                cancelScheduledLayoutWork()
                 removeCallbacks(longPress)
+                endSwipe()
                 moving = false
                 held = true
             }
@@ -344,8 +550,19 @@ internal class MuseCompanion(
     private val clip = Path()
 
     override fun onDraw(canvas: Canvas) {
-        val side = width.toFloat()
-        val r = side * .43f
+        canvas.save()
+        translateBall(canvas)
+        drawPortrait(canvas)
+        canvas.restore()
+    }
+
+    private fun translateBall(canvas: Canvas) {
+        if (guide != null) canvas.translate(if (fx < .5f) 0f else (width - ballSize).toFloat(), ballTop.toFloat())
+    }
+
+    private fun drawPortrait(canvas: Canvas) {
+        val side = ballSize.toFloat()
+        val r = (if (listening) portraitSize.toFloat() else side) * .43f
         val c = side / 2
         val face = app.pairing.portrait.face.value
         paint.color = Color.WHITE
@@ -376,24 +593,36 @@ internal class MuseCompanion(
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
-        val side = width.toFloat()
+        canvas.save()
+        translateBall(canvas)
+        drawIndicators(canvas)
+        canvas.restore()
+    }
+
+    private fun drawIndicators(canvas: Canvas) {
+        val side = ballSize.toFloat()
         val c = side / 2
         if (!working) {
+            if (listening) {
+                wave.draw(canvas, c, app.status.micLevel, SystemClock.uptimeMillis())
+            }
             if (paused) {
                 paint.color = 0xffb45a00.toInt()
-                canvas.drawCircle(side*.8f, side*.8f, side*.13f, paint)
+                canvas.drawCircle(side * .8f, side * .8f, side * .13f, paint)
                 paint.color = Color.WHITE
                 for (x in listOf(.75f, .82f))
-                    canvas.drawRect(side*x, side*.74f, side*(x+.035f), side*.86f, paint)
+                    canvas.drawRect(side * x, side * .74f, side * (x + .035f), side * .86f, paint)
             }
+            syncTicker()
             return
         }
         val accent = 0xffcd283e.toInt()
         paint.color = accent
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = side * .04f
-        paint.alpha = 170 + (80 * kotlin.math.sin(SystemClock.uptimeMillis() * .005)).toInt()
-        postInvalidateDelayed(40)
+        paint.alpha = if (MotionEasing.shouldAnimate()) {
+            170 + (80 * kotlin.math.sin(SystemClock.uptimeMillis() * .005)).toInt()
+        } else 220
         canvas.drawCircle(c, c, side * .46f, paint)
         paint.style = Paint.Style.FILL
         val b = side * .8f
@@ -403,6 +632,7 @@ internal class MuseCompanion(
         paint.color = accent
         canvas.drawCircle(b, b, s * 2.2f, paint)
         paint.color = Color.WHITE
-        canvas.drawRoundRect(b-s, b-s, b+s, b+s, s*.2f, s*.2f, paint)
+        canvas.drawRoundRect(b - s, b - s, b + s, b + s, s * .2f, s * .2f, paint)
+        syncTicker()
     }
 }

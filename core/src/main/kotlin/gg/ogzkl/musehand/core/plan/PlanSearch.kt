@@ -163,7 +163,7 @@ internal class PlanSearch(
             exactWhole = true, allowSpaceNormalization = false, check = check,
         )
         if (!out.verified) throw PlanExecutor.Stop(RunReport.Reason.INPUT_FAILED)
-        phone.taskAdvice?.filledQuery(e.pkg, text, e.window, clock.nowMs())
+        phone.taskAdvice?.filledQuery(e.pkg, text, e.window, clock.nowMs(), e.item.resourceId)
         observed = null
         submitBinding = SubmitBinding(e, text)
         queryContext = QueryContext(
@@ -180,9 +180,10 @@ internal class PlanSearch(
     suspend fun enter(requiresBinding: Boolean = false): Boolean {
         val forbiddenPkg = submitBinding?.editor?.pkg ?: queryContext?.pkg ?: phone.activePackage()
         val forbiddenWord = submitBinding?.text ?: queryContext?.query
-        if (phone.taskAdvice?.isSubmitForbidden(forbiddenPkg, forbiddenWord) == true) {
-            phone.diagnostics?.mark("local_stop", "submit_forbidden_by_user")
-            phone.diagnostics?.mark("local_stage", "submit_blocked")
+        val focusedForGuard = if (submitBinding != null) null else typer.focused()
+        val verdict = SubmitGuard.checkEnter(phone, focusedForGuard, snap = null, query = forbiddenWord, pkg = forbiddenPkg)
+        if (verdict is SubmitVerdict.Blocked) {
+            SubmitGuard.recordBlocked(phone, verdict)
             return false
         }
         if (requiresBinding && submitBinding == null) {
@@ -203,6 +204,11 @@ internal class PlanSearch(
                 phone.diagnostics?.mark("local_stage", "submit_blocked")
                 return false
             }
+            val confirmedVerdict = SubmitGuard.checkEnter(phone, field, snap = null, query = binding.text, pkg = binding.editor.pkg)
+            if (confirmedVerdict is SubmitVerdict.Blocked) {
+                SubmitGuard.recordBlocked(phone, confirmedVerdict)
+                return false
+            }
             val ok = phone.enter(field) != null
             phone.diagnostics?.mark("local_stage", if (ok) "submitted" else "submit_blocked")
             if (ok) {
@@ -213,7 +219,7 @@ internal class PlanSearch(
             }
             return ok
         }
-        val field = typer.focused() ?: throw PlanExecutor.Stop(RunReport.Reason.INPUT_FAILED)
+        val field = focusedForGuard ?: throw PlanExecutor.Stop(RunReport.Reason.INPUT_FAILED)
         return phone.enter(field) != null
     }
 

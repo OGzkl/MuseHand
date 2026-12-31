@@ -94,7 +94,7 @@
     <string name="step_pair_title">Muse とペアリング</string>
     <string name="step_pair_body">Mac または Windows を選び、Muse Pair の QR コードを読み取ります。USB・Bluetooth・ファイルでも接続できます。</string>
     <string name="step_button_title">MUSEの使い方</string>
-    <string name="step_button_body">操作中はタップで引き継ぎます。終了後は端のアバターをタップして会話、長押しでアプリを開くか非表示にできます。</string>
+    <string name="step_button_body">操作中はタップで引き継ぎます。終了後は端のアバターをタップで会話。長押しして上にスライドでアプリを開き、下で非表示。離すと確定します。</string>
     <string name="task_stop_hint">チャットの顔でタスクを停止、浮かぶ顔で操作を一時停止</string>
     <string name="app_search">アプリ名またはパッケージ名</string>
     <string name="no_matching_apps">該当するアプリがありません</string>

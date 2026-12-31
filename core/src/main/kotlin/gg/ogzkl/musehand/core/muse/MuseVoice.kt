@@ -206,6 +206,8 @@ class MuseChatTurn {
 
 /** When a spoken turn is over: once speech has been heard and the room has gone quiet again, or at the length limit. */
 class VoiceEndDetector(private val rate: Int, private val quietSeconds: Double = QUIET_SECONDS, private val resumedSeconds: Double = RESUMED_SECONDS) {
+    var inputLevel = 0f
+        private set
     var heardSpeech = false
         private set
     private var noise: Double? = null
@@ -226,6 +228,7 @@ class VoiceEndDetector(private val rate: Int, private val quietSeconds: Double =
         var acSum = 0.0
         for (s in samples) acSum += kotlin.math.abs(s.toDouble() - mean)
         val level = acSum / samples.size
+        inputLevel = kotlin.math.sqrt(level / (MAX_LEVEL * 4)).toFloat().coerceIn(0f, 1f)
         val threshold = ((noise ?: 0.0) * 2.0).coerceIn(MIN_LEVEL, MAX_LEVEL)
         if (level >= threshold) {
             // One loud 100 ms block may just be the owner tapping the phone.

@@ -18,6 +18,21 @@ import kotlinx.serialization.json.jsonArray
 
 /** Port of MuseDive for iPhone's Tests/MuseVoiceTests.swift. */
 class MuseVoiceTest {
+    @Test fun inputLevelTracksSpeechAndRejectsDcOffset() {
+        val detector = VoiceEndDetector(16000)
+        fun feed(amplitude: Int) {
+            detector.feed(ShortArray(1600) { (500 + if (it % 2 == 0) amplitude else -amplitude).toShort() })
+        }
+        feed(400)
+        val soft = detector.inputLevel
+        feed(1800)
+        assertTrue(soft > 0 && soft < detector.inputLevel)
+        feed(12000)
+        assertEquals(1f, detector.inputLevel)
+        feed(0)
+        assertEquals(0f, detector.inputLevel)
+    }
+
     private val chat = java.util.UUID.randomUUID()
     @Test fun dedicatedChatRequiresMatchingThread() {
         assertNull(MuseChatAck.parse("""{"message_id":"m","is_thread":false,"session_id":"$chat"}""".encodeToByteArray(), chat))

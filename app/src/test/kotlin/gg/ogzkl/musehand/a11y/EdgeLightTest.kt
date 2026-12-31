@@ -15,6 +15,19 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class EdgeLightTest {
+    @Test fun taskHoldsGlowAcrossInputsButAllowsOwnerHandoff() {
+        val state = LightLifetime()
+        val action = Any()
+        state.working = true
+        assertTrue(state.shouldRelease(action, immediate = true))
+        state.owner = action
+        assertFalse(state.shouldRelease(action, immediate = false))
+        assertFalse(state.shouldRelease(Any(), immediate = true))
+        assertTrue(state.shouldRelease(action, immediate = true))
+        state.working = false
+        assertTrue(state.shouldRelease(action, immediate = false))
+    }
+
     @Test fun touchAndFocusPassThrough() {
         val p = EdgeLight.params()
         assertEquals(Params.TYPE_ACCESSIBILITY_OVERLAY, p.type)

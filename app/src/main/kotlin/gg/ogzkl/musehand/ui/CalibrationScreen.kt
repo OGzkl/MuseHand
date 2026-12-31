@@ -15,11 +15,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import gg.ogzkl.musehand.a11y.AppLauncher
 import gg.ogzkl.musehand.a11y.PilotAccessibilityService
+import gg.ogzkl.musehand.core.command.LauncherApp
 import gg.ogzkl.musehand.museHand
+import gg.ogzkl.musehand.ui.theme.MuseConfirmDialog
 import gg.ogzkl.musehand.ui.theme.PageTop
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 internal fun calibrationEligible(flags: Int?): Boolean =
     flags != null && (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) == 0
@@ -32,35 +37,47 @@ internal fun pendingLaunches(order: List<String>, selected: Set<String>, done: S
 internal fun CalibrationScreen(exit: () -> Unit) {
     val ctx = LocalContext.current
     val app = ctx.museHand
-    val policy by app.prefs.policy.collectAsState()
-    val busy by app.status.working.collectAsState()
-    val connected by PilotAccessibilityService.connected.collectAsState()
+    val policy by app.prefs.policy.collectAsStateWithLifecycle()
+    val busy by app.status.working.collectAsStateWithLifecycle()
+    val connected by PilotAccessibilityService.connected.collectAsStateWithLifecycle()
     val store = remember { ctx.getSharedPreferences("launch_calibration", 0) }
     val launcher = remember { AppLauncher(ctx) }
-    val apps = remember {
-        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        ctx.packageManager.queryIntentActivities(query, 0).mapNotNull { entry ->
-            val info = entry.activityInfo ?: return@mapNotNull null
-            if (info.packageName == ctx.packageName || !calibrationEligible(info.applicationInfo?.flags))
-                return@mapNotNull null
-            gg.ogzkl.musehand.core.command.LauncherApp(entry.loadLabel(ctx.packageManager).toString(), info.packageName)
-        }.distinctBy { it.packageName }
-            .sortedBy { it.label.lowercase() }
+    var apps by remember { mutableStateOf<List<LauncherApp>>(emptyList()) }
+    var appsLoaded by remember { mutableStateOf(false) }
+    fun readRaw(key: String) = store.getStringSet(key, emptySet()).orEmpty().toSet()
+    var selected by remember { mutableStateOf(readRaw("selected")) }
+    var done by remember { mutableStateOf(readRaw("done")) }
+    var skipped by remember { mutableStateOf(readRaw("skipped")) }
+    // P0-09: Enumerate installed apps asynchronously and preserve persisted sets until loaded.
+    LaunchedEffect(Unit) {
+        val inventory = launcher.inventoryAsync()
+        val eligible = withContext(Dispatchers.Default) {
+            inventory
+                .filter { it.packageName != ctx.packageName && calibrationEligible(it.flags) }
+                .distinctBy { it.packageName }
+                .sortedBy { it.label.lowercase() }
+                .map { LauncherApp(it.label, it.packageName) }
+        }
+        val valid = eligible.map { it.packageName }.toSet()
+        apps = eligible
+        selected = selected intersect valid
+        done = done intersect valid
+        skipped = skipped intersect valid
+        appsLoaded = true
     }
-    val order = remember { apps.map { it.packageName } }
-    fun read(key: String) = store.getStringSet(key, emptySet()).orEmpty().intersect(order.toSet())
-    var selected by remember { mutableStateOf(read("selected")) }
-    var done by remember { mutableStateOf(read("done")) }
-    var skipped by remember { mutableStateOf(read("skipped")) }
+    val order = remember(apps) { apps.map { it.packageName } }
     var query by remember { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("遇到小米提示，请核对目标后手动选「始终允许」。打开成功不代表已永久授权。") }
     var reset by remember { mutableStateOf(false) }
     val allowed = selected - policy.blockedPackages
     val pending = pendingLaunches(order, allowed, done, skipped, policy.blockedPackages, ctx.packageName)
-    val visible = apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) }
+    val visible = remember(apps, query) {
+        apps.filter { it.label.contains(query, true) || it.packageName.contains(query, true) }
+    }
     val pickable = visible.map { it.packageName }.toSet() - policy.blockedPackages - done
     val reason = when {
+        !appsLoaded -> "正在加载应用列表…"
         policy.paused -> "访问已暂停"
         policy.guideOnly -> "仅引导模式已开启"
         busy -> "请先结束当前操作任务"
@@ -68,6 +85,7 @@ internal fun CalibrationScreen(exit: () -> Unit) {
         else -> null
     }
     fun save() {
+        if (!appsLoaded) return
         store.edit().putStringSet("selected", selected).putStringSet("done", done)
             .putStringSet("skipped", skipped).apply()
     }
@@ -130,11 +148,22 @@ internal fun CalibrationScreen(exit: () -> Unit) {
         running = false
         note = "本批已结束，可单独重试跳过的应用"
     }
-    if (reset) AlertDialog(onDismissRequest = { reset = false },
-        title = { Text("清空校准记录？") }, text = { Text("仅清空此页选择和进度，不会撤销系统授权。") },
-        confirmButton = { TextButton(onClick = {
-            selected = emptySet(); done = emptySet(); skipped = emptySet(); save(); reset = false; note = "已清空"
-        }) { Text("清空") } }, dismissButton = { TextButton(onClick = { reset = false }) { Text("取消") } })
+    if (reset) MuseConfirmDialog(
+        onDismissRequest = { reset = false },
+        title = "清空校准记录？",
+        body = "仅清空此页选择和进度，不会撤销系统授权。",
+        confirmLabel = "清空",
+        dismissLabel = "取消",
+        destructive = true,
+        onConfirm = {
+            selected = emptySet()
+            done = emptySet()
+            skipped = emptySet()
+            save()
+            reset = false
+            note = "已清空"
+        },
+    )
     Column(Modifier.fillMaxSize().padding(horizontal = 18.dp).navigationBarsPadding()) {
         PageTop("批量应用校准", { if (running) pause() else exit() })
         Text("已打开 ${(allowed intersect done).size} / ${allowed.size}    待校准 ${pending.size}    跳过 ${(allowed intersect skipped).size}")
@@ -158,7 +187,13 @@ internal fun CalibrationScreen(exit: () -> Unit) {
             }
         }
         LazyColumn(Modifier.weight(1f)) {
-            items(if (running) apps.filter { it.packageName in allowed } else visible, key = { it.packageName }) { item ->
+            if (!appsLoaded) {
+                item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+            } else items(if (running) apps.filter { it.packageName in allowed } else visible, key = { it.packageName }) { item ->
                 val pkg = item.packageName
                 val blocked = pkg in policy.blockedPackages
                 val status = when {

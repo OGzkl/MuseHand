@@ -1,5 +1,11 @@
 <resources>
     <string name="text_hint">Message Muse</string>
+    <string name="text_hint_hold">Message Muse, hold to talk</string>
+    <string name="voice_hold_listening">Release to send · Slide up to cancel</string>
+    <string name="voice_hold_cancel">Release to cancel · Slide back to send</string>
     <string name="text_failed">No reply confirmed. Check the chat before resending.</string>
     <string name="text_busy">Busy or disconnected. Try again shortly.</string>
+    <string name="chat_clear_action">Clear local chat</string>
+    <string name="chat_clear_empty">No messages</string>
+    <string name="page_switch_desc">Switch between Home and Settings</string>
 </resources>

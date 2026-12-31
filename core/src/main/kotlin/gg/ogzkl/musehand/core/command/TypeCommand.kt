@@ -30,8 +30,9 @@ internal class TypeCommand(
         val localFlow = LocalSearch(phone, clock)
 
         val label = p.label()
-        phone.diagnostics?.mark("plan_param_digest", AdviceSignature.typed(text, label))
-        phone.diagnostics?.mark("type_enter", p.flag("enter") == true)
+        val enterRequested = p.flag("enter") == true
+        phone.diagnostics?.mark("plan_param_digest", AdviceSignature.typed(text, label, enterRequested))
+        phone.diagnostics?.mark("type_enter", enterRequested)
         val x = p.number("x")
         val y = p.number("y")
         val initialPackage = phone.activePackage()
@@ -107,13 +108,15 @@ internal class TypeCommand(
                 fields["stage"] = JsonPrimitive(writeOut.reason ?: "verify")
                 return results.finish(start, before, fields, error = "type failed (${writeOut.reason ?: "verify"}). Check the field before retrying.")
             }
-            phone.taskAdvice?.filledQuery(localEditor.pkg, text, localEditor.window, clock.nowMs())
+            phone.taskAdvice?.filledQuery(localEditor.pkg, text, localEditor.window, clock.nowMs(), localEditor.item.resourceId)
             if (p.flag("enter") == true) {
-                if (phone.taskAdvice?.isSubmitForbidden(initialPackage, text) == true) {
-                    phone.diagnostics?.mark("local_stage", "submit_blocked")
-                    phone.diagnostics?.mark("local_stop", "submit_forbidden_by_user")
+                val enterVerdict = SubmitGuard.checkEnter(phone, phone.focusedField(), shown, text, initialPackage)
+                if (enterVerdict is SubmitVerdict.Blocked) {
+                    SubmitGuard.recordBlocked(phone, enterVerdict)
                     fields["enter_sent"] = JsonPrimitive(false)
                     fields["stage"] = JsonPrimitive("submit_forbidden")
+                    fields["effect"] = JsonPrimitive(enterVerdict.effect.wire)
+                    fields["draft_preserved"] = JsonPrimitive(enterVerdict.draftPreserved)
                     return results.finish(start, before, fields,
                         error = "submit blocked: user requested typing only without submitting")
                 }
@@ -222,7 +225,7 @@ internal class TypeCommand(
         phone.diagnostics?.mark("fill_readback_ms", if (reuse) 0L else (clock.nowMs() - writeStart).coerceAtLeast(0L))
         if (normalizedReadback) phone.diagnostics?.mark("query_readback_normalized", true)
         if (directSearchBox && verifiedReadback) {
-            phone.taskAdvice?.filledQuery(initialPackage, text, initialWindow, clock.nowMs())
+            phone.taskAdvice?.filledQuery(initialPackage, text, initialWindow, clock.nowMs(), requestedField?.resourceId ?: field.resourceId)
         }
         if (!field.password && NotePersistence().isNoteApp(initialPackage) &&
             sameTarget && WriteProof.matches(reread.text, expectedAfter)
@@ -235,13 +238,14 @@ internal class TypeCommand(
             phone.taskAdvice?.note(initialPackage, expectedAfter, phone.diagnostics, clock.nowMs(), isTitle)
         }
         if (p.flag("enter") == true) {
-            if (phone.taskAdvice?.isSubmitForbidden(initialPackage, text) == true) {
-                phone.diagnostics?.mark("local_stage", "submit_blocked")
-                phone.diagnostics?.mark("local_stop", "submit_forbidden_by_user")
+            val enterVerdict = SubmitGuard.checkEnter(phone, reread ?: field, shown, text, initialPackage)
+            if (enterVerdict is SubmitVerdict.Blocked) {
+                SubmitGuard.recordBlocked(phone, enterVerdict)
                 fields["enter_sent"] = JsonPrimitive(false)
                 fields["stage"] = JsonPrimitive("submit_forbidden")
-                return results.finish(start, before, fields,
-                    error = "submit blocked: user requested typing only without submitting")
+                fields["effect"] = JsonPrimitive(enterVerdict.effect.wire)
+                fields["draft_preserved"] = JsonPrimitive(enterVerdict.draftPreserved)
+                return results.finish(start, before, fields, error = SubmitGuard.blockedError(enterVerdict))
             }
             phone.diagnostics?.mark("query_readback", verifiedReadback)
             if (!verifiedReadback || reread?.readOnlyRebound == true) {
@@ -250,7 +254,7 @@ internal class TypeCommand(
                 return results.finish(start, before, fields,
                     error = "text readback did not match expected value; enter skipped, verify field before submitting")
             }
-            val via = reread.takeIf { sameTarget && !it.readOnlyRebound }?.let { phone.enter(it) }
+            val via = reread?.takeIf { sameTarget && !it.readOnlyRebound }?.let { phone.enter(it) }
             if (via != null && matchedReadback) phone.taskAdvice?.committedQuery(initialPackage, text, clock.nowMs())
             fields["enter_sent"] = JsonPrimitive(via != null)
             if (via == null) {

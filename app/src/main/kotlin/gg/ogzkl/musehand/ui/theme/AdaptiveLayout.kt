@@ -46,7 +46,7 @@ internal data class AdaptiveLayout(val width: Float, val height: Float, val font
 
     companion object {
         fun overlayDp(shortSide: Float, working: Boolean): Int =
-            if (working) (shortSide * .23f).roundToInt().coerceIn(68, 96)
+            if (working) (shortSide * .175f).roundToInt().coerceIn(56, 76)
             else (shortSide * .13f).roundToInt().coerceIn(48, 60)
     }
 }

@@ -7,10 +7,12 @@ import android.app.LocaleManager
 import android.os.LocaleList
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -46,9 +48,11 @@ class DetailsShots {
             }
         }
         compose.onNodeWithText("No commands yet").assertDoesNotExist()
+        compose.onNode(hasScrollAction()).performScrollToKey("privacy")
         compose.onNodeWithText("Last commands ·", substring = true).performScrollTo().performClick()
         compose.onNodeWithText("No commands yet").assertIsDisplayed()
         compose.onNodeWithText("‹ Back").performClick()
+        compose.onNode(hasScrollAction()).performScrollToKey("privacy")
         compose.onNodeWithText("Blocked apps ·", substring = true).performScrollTo().performClick()
         compose.onNodeWithText("Search apps or packages").assertIsDisplayed()
         compose.onNodeWithText("‹ Back").performClick()
@@ -62,7 +66,9 @@ class DetailsShots {
                 DetailsScreen(setup.copy(agreed = false), {}, { error("Unaccepted disclosure") }, { visits++ })
             }
         }
+        compose.onNode(hasScrollAction()).performScrollToKey("link")
         compose.onNodeWithText("Link running").performClick()
+        compose.onNode(hasScrollAction()).performScrollToKey("setup")
         compose.onNodeWithText("Pair with Muse").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(2, visits) }
     }

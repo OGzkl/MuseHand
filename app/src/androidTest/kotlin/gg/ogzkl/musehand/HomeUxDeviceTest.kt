@@ -7,7 +7,7 @@ import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import gg.ogzkl.musehand.a11y.DockMenu
+import gg.ogzkl.musehand.a11y.DockGuide
 import gg.ogzkl.musehand.a11y.PilotAccessibilityService
 import gg.ogzkl.musehand.debug.TestTargetActivity
 import kotlinx.coroutines.*
@@ -63,22 +63,20 @@ class HomeUxDeviceTest {
         icon.draw(Canvas(bitmap))
         save(bitmap, "mh-icon.png")
         ActivityScenario.launch(TestTargetActivity::class.java).use {
-            lateinit var dialog: DockMenu
-            inst.runOnMainSync {
-                dialog = DockMenu(service, listOf(R.string.dock_open to {}, R.string.dock_hide to {})) { true }
-                dialog.show()
+            lateinit var root: DockGuide
+            it.onActivity { activity ->
+                root = DockGuide(service)
+                val d = root.resources.displayMetrics.density
+                activity.setContentView(root, android.view.ViewGroup.LayoutParams((158*d).toInt(), (92*d).toInt()))
             }
-            try {
-                delay(500)
-                inst.runOnMainSync {
-                    val root = dialog.window!!.decorView
-                    assertTrue(root.isShown)
-                    assertTrue(root.width > 0 && root.height > 0)
-                    val shot = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
-                    root.draw(Canvas(shot))
-                    save(shot, "mh-menu.png")
-                }
-            } finally { inst.runOnMainSync { dialog.dismiss() } }
+            delay(500)
+            inst.runOnMainSync {
+                assertTrue(root.isShown)
+                assertTrue(root.width > 0 && root.height > 0)
+                val shot = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+                root.draw(Canvas(shot))
+                save(shot, "mh-swipe.png")
+            }
         }
         Unit
     }

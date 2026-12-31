@@ -71,6 +71,8 @@ class PilotAccessibilityService : AccessibilityService() {
         expectedGestureStarts = count
     }
     internal fun externalTouch() {
+        // The companion also receives ACTION_OUTSIDE during owner confirmation.
+        if (actionGuard.active) return
         expectedGestureStarts = 0
         messages.clear()
         touchEpoch++
@@ -226,6 +228,10 @@ class PilotAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val type = event?.eventType ?: return
         val pkg = event.packageName?.toString()
+        if (type == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            if (!actionGuard.active) return
+            actionGuard.permissionClick(event, pkg)
+        }
         if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             if (pkg != null && event.className?.toString() == "android.widget.Toast") captureHint(event, pkg, true)
             return

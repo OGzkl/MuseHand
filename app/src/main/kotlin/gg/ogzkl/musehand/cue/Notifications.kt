@@ -49,7 +49,7 @@ object Notifications {
         }
         val reason = (link as? AppStatus.Link.Retrying)?.reason
         return Notification.Builder(context, CHANNEL_LINK)
-            .setSmallIcon(R.drawable.ic_talk)
+            .setSmallIcon(R.drawable.ic_notification_musehand)
             .setContentTitle(title)
             .apply { if (reason != null) setContentText(context.getString(R.string.link_retrying_reason, reason)) }
             .setContentIntent(openApp(context))
@@ -83,7 +83,7 @@ object Notifications {
         val text = if (planned) context.getString(R.string.live_step, index, total, label)
             else if (command.isBlank()) context.getString(R.string.work_working_body) else label
         val builder = Notification.Builder(context, CHANNEL_TALK)
-            .setSmallIcon(R.drawable.ic_talk)
+            .setSmallIcon(R.drawable.ic_notification_musehand)
             .setContentTitle(context.getString(R.string.work_working))
             .setContentText(text)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -110,7 +110,7 @@ object Notifications {
 
     fun result(context: Context, title: String, body: String, silent: Boolean = false): Notification =
         Notification.Builder(context, if (silent) CHANNEL_QUIET_RESULT else CHANNEL_RESULT)
-        .setSmallIcon(R.drawable.ic_talk)
+        .setSmallIcon(R.drawable.ic_notification_musehand)
         .setContentTitle(title)
         .setContentText(body)
         .setStyle(Notification.BigTextStyle().bigText(body))

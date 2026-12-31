@@ -10,6 +10,14 @@ import android.os.Build
 import android.provider.Settings
 import gg.ogzkl.musehand.core.command.LauncherApp
 import gg.ogzkl.musehand.core.command.SystemPage
+import gg.ogzkl.musehand.ui.perf.UiPerfMonitor
+import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/** Cached launcher app metadata shared across blocked-apps and calibration pages (P0-09). */
+data class InstalledApp(val label: String, val packageName: String, val flags: Int)
 
 /** Read-only seam for a future AppSearch provider. Discovery never authorizes execution. */
 internal fun interface AppFunctionDiscovery {
@@ -26,19 +34,82 @@ class AppLauncher(private val context: Context) {
         else -> "discovery_only"
     }
 
-    fun apps(): List<LauncherApp> = synchronized(appCacheLock) {
+    /** Lock-free PM query with short cache-publish lock; safe for legacy sync callers. */
+    fun apps(): List<LauncherApp> {
         val now = android.os.SystemClock.uptimeMillis()
-        cachedApps?.takeIf { now - cachedAppsAt in 0..APPS_CACHE_TTL_MS }?.let { return it }
+        val localeTag = Locale.getDefault().toLanguageTag()
+        synchronized(appCacheLock) {
+            cachedInventory
+                ?.takeIf { cachedLocale == localeTag && now - cachedInventoryAt in 0..APPS_CACHE_TTL_MS }
+                ?.let { inv -> return inv.map { LauncherApp(it.label, it.packageName) } }
+        }
+        val fresh = UiPerfMonitor.trace("Apps.loadSync") { queryInventoryRaw() }
+        publishInventory(fresh, localeTag, android.os.SystemClock.uptimeMillis())
+        return fresh.map { LauncherApp(it.label, it.packageName) }
+    }
+
+    /** Async launcher inventory: PM query on IO, dedup/sort on Default, coalesced across callers (P0-09). */
+    suspend fun inventoryAsync(): List<InstalledApp> {
+        val now = android.os.SystemClock.uptimeMillis()
+        val localeTag = Locale.getDefault().toLanguageTag()
+        var owner = false
+        val deferred: CompletableDeferred<List<InstalledApp>> = synchronized(appCacheLock) {
+            cachedInventory
+                ?.takeIf { cachedLocale == localeTag && now - cachedInventoryAt in 0..APPS_CACHE_TTL_MS }
+                ?.let { return it }
+            inFlightInventory?.let { return@synchronized it }
+            owner = true
+            CompletableDeferred<List<InstalledApp>>().also { inFlightInventory = it }
+        }
+        if (!owner) return deferred.await()
+        return try {
+            val fresh = UiPerfMonitor.traceAsync("Apps.load") {
+                val raw = withContext(Dispatchers.IO) { queryInventoryRaw() }
+                withContext(Dispatchers.Default) {
+                    raw.distinctBy { it.packageName to it.label }
+                        .sortedBy { it.label.lowercase() }
+                }
+            }
+            publishInventory(fresh, localeTag, android.os.SystemClock.uptimeMillis())
+            deferred.complete(fresh)
+            fresh
+        } catch (t: Throwable) {
+            synchronized(appCacheLock) {
+                if (inFlightInventory === deferred) inFlightInventory = null
+            }
+            deferred.completeExceptionally(t)
+            throw t
+        }
+    }
+
+    suspend fun appsAsync(): List<LauncherApp> =
+        inventoryAsync().map { LauncherApp(it.label, it.packageName) }
+
+    private fun queryInventoryRaw(): List<InstalledApp> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val fresh = pm.queryIntentActivities(intent, 0)
-            .map { LauncherApp(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
+        return pm.queryIntentActivities(intent, 0)
+            .mapNotNull { entry ->
+                val info = entry.activityInfo ?: return@mapNotNull null
+                InstalledApp(
+                    label = entry.loadLabel(pm).toString(),
+                    packageName = info.packageName,
+                    flags = info.applicationInfo?.flags ?: 0,
+                )
+            }
             .distinctBy { it.packageName to it.label }
-        val prev = cachedApps
-        cachedApps = fresh
-        cachedAppsAt = now
-        if (prev != null && prev != fresh) invalidateHomeCache()
-        fresh
+    }
+
+    private fun publishInventory(fresh: List<InstalledApp>, localeTag: String, timestamp: Long) {
+        val changed = synchronized(appCacheLock) {
+            val prev = cachedInventory
+            cachedInventory = fresh
+            cachedInventoryAt = timestamp
+            cachedLocale = localeTag
+            inFlightInventory = null
+            prev != null && prev != fresh
+        }
+        if (changed) invalidateHomeCache()
     }
 
     fun warmApps() {
@@ -139,14 +210,26 @@ class AppLauncher(private val context: Context) {
         private const val APPS_CACHE_TTL_MS = 30_000L
         private const val HOME_CACHE_TTL_MS = 60_000L
         private val appCacheLock = Any()
-        @Volatile private var cachedApps: List<LauncherApp>? = null
-        @Volatile private var cachedAppsAt: Long = 0L
+        @Volatile private var cachedInventory: List<InstalledApp>? = null
+        @Volatile private var cachedInventoryAt: Long = 0L
+        @Volatile private var cachedLocale: String = ""
+        private var inFlightInventory: CompletableDeferred<List<InstalledApp>>? = null
         @Volatile private var cachedHome: Set<String>? = null
         @Volatile private var cachedHomeAt: Long = 0L
 
         fun invalidateHomeCache() {
             cachedHome = null
             cachedHomeAt = 0L
+        }
+
+        internal fun clearCacheForTest() {
+            synchronized(appCacheLock) {
+                cachedInventory = null
+                cachedInventoryAt = 0L
+                cachedLocale = ""
+                inFlightInventory = null
+            }
+            invalidateHomeCache()
         }
     }
 }

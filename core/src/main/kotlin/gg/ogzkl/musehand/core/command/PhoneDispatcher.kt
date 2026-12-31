@@ -26,6 +26,7 @@ class PhoneDispatcher(
     val trace: CommandTrace = CommandTrace(),
     private val gate: CommandGate = CommandGate(),
     private val preparation: Preparation? = null,
+    private val awaitOwner: (suspend () -> Boolean)? = null,
     private val onHandoff: (() -> Unit)? = null,
 ) {
     private val device = phone; private val isMuseConnected = museConnected; private class StalePage : RuntimeException()
@@ -45,14 +46,15 @@ class PhoneDispatcher(
     private var proofAt = 0L
     private fun proofKey() = listOf(device.windowId().toLong(),device.inputEpoch(),device.touchEpoch(),device.rotation().toLong(),device.lastEventMs())
     private var hadImage = false; private val isolation = SessionIsolation()
+    private class SubmitBlocked(val verdict: SubmitVerdict.Blocked) : Exception()
 
     fun steeringRevision(): Long = steeringVersion.get()
     fun markReplyLost(scope: String, operationId: String) = operations.markReplyLost(scope, operationId)
     fun requireResync() { preparation?.cancel(); pendingSync.set(true) }
-    fun steer() { steeringVersion.incrementAndGet(); steered.set(true); requireResync(); stopAll() }
+    fun steer() { steeringVersion.incrementAndGet(); steered.set(true); device.taskAdvice?.clearDeclined(); requireResync(); stopAll() }
     fun onScreenLocked() { screenLocked = true; requireResync(); stopAll() }
     fun onScreenUnlocked() { screenLocked = false }
-    fun onTaskChanged(taskId: Long) { if (isolation.onTask(taskId)) { preparation?.cancel(); reads.reset(); resetObservations() } }
+    fun onTaskChanged(taskId: Long) { device.taskAdvice?.bindTask(taskId); if (isolation.onTask(taskId)) { device.taskAdvice?.clearDeclined(); preparation?.cancel(); reads.reset(); resetObservations() } }
     fun onConnectionChanged(gen: Long) { if (isolation.onConnection(gen) && operations.hasUncertainMutations(isolation.lastScope)) requireResync() }
     private fun checkTouch() { if (device.touchEpoch() != touchAtStart) throw HumanRequired("owner_touch") }
 
@@ -112,19 +114,16 @@ class PhoneDispatcher(
         override suspend fun tap(x: Double, y: Double, kind: TapKind, target: ScreenItem?): String? {
             checkTouch(); val snap = lastScreen
             if (active?.command == "phone.tap" && (device as? PageObserver)?.accepts(target) == false) throw StalePage()
-            if (target != null && snap != null) {
-                ConsistencyAudit.check(this, frames, snap, target, results.feedback.retrying(), hadImage); hadImage = false
-            }
-            val yellow = if (snap != null) ScreenSafety.yellowAction(target) else null
-            if (yellow != null && snap != null) {
-                when (ConfirmSnapshot.confirmAndVerify(device, yellow, snap, target) { epoch == gate.generation && !owner().paused }) {
-                    false -> throw OwnerDeclined(yellow)
-                    true -> { touchAtStart = device.touchEpoch(); inspected = stamp() }
-                    null -> Unit
-                }
+            if (target != null && snap != null) { ConsistencyAudit.check(this, frames, snap, target, results.feedback.retrying(), hadImage); hadImage = false }
+            if (snap != null && ConfirmSnapshot.guardYellowTap(device, snap, target) { epoch == gate.generation && !owner().paused }) {
+                touchAtStart = device.touchEpoch(); inspected = stamp()
             }
             if (snap != null && !results.feedback.allowTap(snap, target, x, y)) throw DuplicateSubmit()
             return super.tap(x, y, kind, target)
+        }
+        override suspend fun enter(field: TextField): String? {
+            (SubmitGuard.checkEnter(device, field, lastScreen) as? SubmitVerdict.Blocked)?.let { SubmitGuard.recordBlocked(device, it); throw SubmitBlocked(it) }
+            return super.enter(field)
         }
         override suspend fun snapshot(): ScreenSnapshot? {
             val start = clock.nowMs(); guardWindow(); val before = stamp(); val key = proofKey(); screenReads++
@@ -215,6 +214,9 @@ class PhoneDispatcher(
             steeringAtStart = steering; touchAtStart = touch; lastScreen = null
             active = op; device.diagnostics?.reset(generation)
             GadgetTools.timeoutSeconds(command)?.let { device.diagnostics?.responseDeadline = arrived + (it * 1000).toLong() - 2000 }
+            InvocationContext.current.get()?.let { ctx ->
+                if (ctx.taskId > 0L || ctx.turnId > 0L) device.taskAdvice?.bindTask(ctx.taskId, ctx.turnId)
+            }
             device.taskAdvice?.begin(command, device.diagnostics, params)
             val scopeChanged = isolation.observeScope(scope, allowInitialPreview = command == "phone.screen" && !pendingSync.get())
             if (scopeChanged || pendingSync.get()) reads.reset()
@@ -268,21 +270,22 @@ class PhoneDispatcher(
                         }
                     }
                 }
-            } catch (risk: HumanRequired) {
-                device.diagnostics?.mark("handoff_source", risk.source); requireResync(); gate.expireAll()
-                frames.clear(); history.clear(); onHandoff?.invoke()
-                fail("human_required", mapOf("requires_human" to JsonPrimitive(true)))
-            } catch (_: OwnerDeclined) { frames.clear(); history.clear(); fail("owner declined sensitive action", mapOf("owner_declined" to JsonPrimitive(true), "risk_tier" to JsonPrimitive("yellow"), "next" to JsonPrimitive("ask_owner_or_adjust_plan")))
+            } catch (declined: OwnerDeclined) {
+                frames.clear(); history.clear()
+                val extra = mapOf("owner_declined" to JsonPrimitive(true), "risk_tier" to JsonPrimitive("yellow"),
+                    "next" to JsonPrimitive("ask_owner_or_adjust_plan")) +
+                    if (declined.alreadyDeclined) mapOf("already_declined" to JsonPrimitive(true)) else emptyMap()
+                fail("owner declined sensitive action", extra)
+            } catch (blocked: SubmitBlocked) { frames.clear(); history.clear(); fail(SubmitGuard.blockedError(blocked.verdict), SubmitGuard.blockedFields(blocked.verdict, "enter"))
             } catch (_: DuplicateSubmit) {
                 preparation?.tripCapability("single_advice", SafetyTripReason.DUPLICATE_WRITE)
                 frames.clear(); history.clear()
                 fail("duplicate submit; verify previous result", mapOf("next" to JsonPrimitive("verify_only_do_not_resubmit"), "loop_warning" to JsonPrimitive("duplicate_submit")))
             } catch (conflict: AuditBlocked) { frames.clear(); history.clear(); conflict.result()
             } catch (_: StalePage) { ActionRecovery.staleObservationReply(this.phone, clock, owner, frames, results)
-            } catch (_: InputStopped) { fail("input stopped by owner or session change") }
+            } catch (_: InputStopped) { ConfirmSnapshot.reverifyFailure(device.diagnostics) ?: fail("input stopped by owner or session change") }
 
-            if (device.diagnostics?.snapshot()?.get("swipe_stop_reason") == "sequence_mismatch")
-                preparation?.tripCapability("unique_collection", SafetyTripReason.EXPLICIT_SWIPE_VIOLATION)
+            SubmitGuard.tripIfBlocked(device.diagnostics, preparation)
             val response = reads.finished(command, result, generation == gate.generation, params)
             device.diagnostics?.mark("input_attempted", op?.attempted == true)
             device.diagnostics?.let { diag -> if (diag.snapshot().containsKey("local_flow")) diag.mark("local_total_ms", clock.nowMs() - arrived) }
@@ -290,10 +293,6 @@ class PhoneDispatcher(
             val success = result["ok"] == JsonPrimitive(true) && generation == gate.generation && !owner().paused && device.touchEpoch() == touchAtStart
             results.hints.completed(command,arrived,clock.nowMs(),device,success)
             preparation?.finish(success)
-            if (device.diagnostics?.snapshot()?.get("write_match") == "duplicate") {
-                preparation?.tripCapability("plan_advice", SafetyTripReason.DUPLICATE_WRITE)
-                preparation?.tripCapability("editor_rebind", SafetyTripReason.DUPLICATE_WRITE)
-            }
             if (success) preparation?.prepare(lastScreen?.let(owner()::readable), generation, touchAtStart)
             val needsFollowup = ObservationFeedback.needsFollowup(command, response)
             (device as? PageObserver)?.completed(command, result["ok"] == JsonPrimitive(true), op?.attempted == true, needsFollowup)
@@ -323,7 +322,12 @@ class PhoneDispatcher(
     private fun notAllowed(command: String) = policy.notAllowed(command)
 
     private suspend fun stoppable(work: suspend () -> JsonObject): JsonObject = coroutineScope {
-        stopping = false; val job = async { work() }; running = job
+        stopping = false; val job = async {
+            try { work() } catch (risk: HumanRequired) {
+                requireResync(); resetObservations()
+                ownerHandoff(risk, device, gate, owner, awaitOwner, onHandoff, clock)
+            }
+        }; running = job
         try { job.await() } catch (e: CancellationException) {
             if (!currentCoroutineContext().isActive || !stopping) throw e
             if (steeringAtStart != steeringVersion.get()) fail("interrupted by user steering", mapOf("steering_interrupted" to JsonPrimitive(true), "steering_revision" to JsonPrimitive(steeringVersion.get())))

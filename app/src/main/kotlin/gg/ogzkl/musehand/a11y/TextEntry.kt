@@ -10,6 +10,7 @@ import android.content.ClipboardManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
@@ -183,6 +184,23 @@ class TextEntry(private val service: AccessibilityService,
 
     private fun field(node: AccessibilityNodeInfo): TextField {
         val text = if (node.privateData || node.isShowingHintText) "" else node.text?.toString().orEmpty()
-        return TextField(text, node.textSelectionStart, node.textSelectionEnd, node.privateData, Session(node, service, epoch, touch, bounds(node), node.viewIdResourceName, node.packageName?.toString(), service.museHand.actionGate.generation, service.resources.configuration.orientation, node.windowId), node.className?.toString())
+        val multiLine = node.isMultiLine || (node.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        val imeActionLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.actionList.firstOrNull { it.id == AccessibilityAction.ACTION_IME_ENTER.id }
+                ?.label?.toString()?.trim()?.ifEmpty { null }
+        } else null
+        val hint = if (node.privateData) null else node.hintText?.toString()?.trim()?.ifEmpty { null }
+        return TextField(
+            text = text,
+            selectionStart = node.textSelectionStart,
+            selectionEnd = node.textSelectionEnd,
+            password = node.privateData,
+            ref = Session(node, service, epoch, touch, bounds(node), node.viewIdResourceName, node.packageName?.toString(), service.museHand.actionGate.generation, service.resources.configuration.orientation, node.windowId),
+            className = node.className?.toString(),
+            multiLine = multiLine,
+            resourceId = node.viewIdResourceName,
+            imeActionLabel = imeActionLabel,
+            hint = hint,
+        )
     }
 }

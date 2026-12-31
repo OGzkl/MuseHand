@@ -107,6 +107,10 @@ class MuseLinkService : Service() {
             listener = work,
             trace = app.status.trace,
             gate = app.actionGate,
+            awaitOwner = {
+                gg.ogzkl.musehand.a11y.PilotAccessibilityService.current?.actionGuard
+                    ?.confirm("", null, manual = true) == true
+            },
             onHandoff = { work.stopped(TaskEnd.HANDOFF); app.prefs.setPaused(true) },
         )
         val launcherPrewarm = gg.ogzkl.musehand.a11y.AppLauncher(this)

@@ -73,12 +73,26 @@ class WorkNotifierAndBridgeTest {
         assertEquals(DevicePhase.IDLE, app.status.devicePhase.value)
 
         // Job call with verified evidence + duplicate end callback.
+        val submitted = app.status.pendingMuse.begin()
+        app.status.pendingMuse.accept(submitted)
+        assertTrue(app.status.showingWork)
         val doneTap = notifier.admit("phone.tap", 1)
+        assertTrue(app.status.showingWork)
+        assertFalse(app.status.pendingMuse.accepted.value)
+        app.status.pendingMuse.finish(submitted)
+        assertTrue(app.status.showingWork)
         assertEquals(1, notifier.activeCallCount())
         assertTrue(app.status.working.value)
         doneTap(CommandTrace.Entry("phone.tap", true, "", 30L, 200L, goalVerified = true, optimization = mapOf("expect_matched" to "true")))
         doneTap(CommandTrace.Entry("phone.tap", true, "", 30L, 200L, goalVerified = true))
         assertEquals(0, notifier.activeCallCount())
+
+        assertTrue(app.status.working.value)
+        assertFalse(app.journal.dock.value)
+        val verify = notifier.admit("phone.screen", 2)
+        assertTrue(app.status.working.value)
+        verify(CommandTrace.Entry("phone.screen", true, "", 20L, 300L))
+        assertTrue(app.status.working.value)
 
         // Provide verified evidence for modeled goal "quote" and close dialogue explicitly.
         app.journal.observe("quote")

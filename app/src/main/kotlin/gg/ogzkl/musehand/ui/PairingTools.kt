@@ -11,10 +11,15 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -23,6 +28,10 @@ import androidx.compose.ui.window.*
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import gg.ogzkl.musehand.pairing.*
+import gg.ogzkl.musehand.ui.theme.LocalPalette
+import gg.ogzkl.musehand.ui.theme.MuseDialog
+import gg.ogzkl.musehand.ui.theme.MuseType
+import gg.ogzkl.musehand.ui.theme.Space
 import kotlinx.coroutines.*
 
 @Composable
@@ -59,21 +68,47 @@ internal fun SetupDiagnostics() {
 @Composable
 internal fun Invitation(code: String, cancel: () -> Unit) {
     if (code.isEmpty()) return
-    Dialog(onDismissRequest = cancel, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn)) {
-        Surface {
-            Column(Modifier.padding(16.dp)) {
-                Text("仅供本人备用手机扫描，或在 Windows 助手手动输入。勿分享。")
-                val image = remember(code) {
-                    val grid = QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 480,480)
-                    Bitmap.createBitmap(IntArray(480*480) {
-                        if (grid[it%480,it/480]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
-                    },480,480,Bitmap.Config.ARGB_8888).asImageBitmap()
-                }
-                Image(image,null,Modifier.fillMaxWidth().aspectRatio(1f))
-                Text(code, Modifier.clearAndSetSemantics { }, style = MaterialTheme.typography.bodySmall)
-                PairKey("取消中继", cancel)
-            }
+    val palette = LocalPalette.current
+    val qrShape = RoundedCornerShape(18.dp)
+    val rim = if (palette.dark) Color.White.copy(alpha = 0.08f) else palette.hairline
+    MuseDialog(
+        onDismissRequest = cancel,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false),
+    ) {
+        Text("无线中继码", style = MuseType.headline, color = palette.ink)
+        Spacer(Modifier.height(6.dp))
+        Text("仅供本人备用手机扫描，或在 Windows 助手手动输入。勿分享。", style = MuseType.note, color = palette.ink2)
+        Spacer(Modifier.height(Space.m))
+        val image = remember(code) {
+            val grid = QRCodeWriter().encode(code, BarcodeFormat.QR_CODE, 480, 480)
+            Bitmap.createBitmap(IntArray(480 * 480) {
+                if (grid[it % 480, it / 480]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+            }, 480, 480, Bitmap.Config.ARGB_8888).asImageBitmap()
         }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(qrShape)
+                .background(Color.White, qrShape)
+                .border(0.75.dp, rim, qrShape)
+                .padding(10.dp),
+        ) {
+            Image(image, null, Modifier.fillMaxWidth().aspectRatio(1f))
+        }
+        Spacer(Modifier.height(Space.s))
+        Text(
+            code,
+            Modifier
+                .fillMaxWidth()
+                .background(palette.key.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                .border(0.5.dp, rim, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .clearAndSetSemantics { },
+            style = MuseType.mono,
+            color = palette.ink2,
+        )
+        Spacer(Modifier.height(Space.l))
+        PairKey("取消中继", cancel)
     }
 }
 

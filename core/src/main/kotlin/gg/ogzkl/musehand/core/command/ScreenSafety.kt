@@ -46,5 +46,5 @@ object ScreenSafety {
     }
 }
 
-internal class HumanRequired(val source: String = "visual_risk") : Exception()
-internal class OwnerDeclined(val label: String) : Exception()
+internal class HumanRequired(val source: String = "visual_risk", val auth: Boolean = false) : Exception()
+internal class OwnerDeclined(val label: String, val alreadyDeclined: Boolean = false) : Exception()

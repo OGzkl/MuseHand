@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -62,7 +64,13 @@ internal enum class SetupAction {
 }
 
 @Composable
-fun Onboarding(resumes: Int, onPair: () -> Unit, onDone: () -> Unit) {
+fun Onboarding(
+    resumes: Int,
+    onPair: () -> Unit,
+    onDone: () -> Unit,
+    externalState: SetupState? = null,
+    onExternalRefresh: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val tileLabel = stringResource(R.string.tile_label)
     val prefs = context.museHand.prefs
@@ -74,8 +82,18 @@ fun Onboarding(resumes: Int, onPair: () -> Unit, onDone: () -> Unit) {
         prefs.setupStep = Step.entries[index].name
     }
     var refresh by remember { mutableIntStateOf(0) }
-    val state = remember(resumes, refresh) { SetupState.read(context) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
+    var fallbackState by remember { mutableStateOf(externalState ?: SetupState.readFast(context)) }
+    if (externalState == null) {
+        LaunchedEffect(resumes, refresh) {
+            fallbackState = SetupState.readAsync(context)
+        }
+    }
+    val state = externalState ?: fallbackState
+    val triggerRefresh = {
+        refresh++
+        onExternalRefresh?.invoke()
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { triggerRefresh() }
     BackHandler(index > 0) { move(if (state.agreed) index - 1 else 0) }
     SetupPage(Step.entries[index], state) { action ->
         when (action) {
@@ -83,7 +101,7 @@ fun Onboarding(resumes: Int, onPair: () -> Unit, onDone: () -> Unit) {
             SetupAction.NEXT -> move(index + 1)
             SetupAction.AGREE -> {
                 context.museHand.prefs.setAgreed(true)
-                refresh++
+                triggerRefresh()
                 move(Step.ACCESSIBILITY.ordinal)
             }
             SetupAction.DECLINE -> {

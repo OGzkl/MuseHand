@@ -2,7 +2,7 @@
     <string name="muse_welcome">你好，我是%1$s。\n今天想让我帮你做什么？</string>
     <string name="dock_open">打开 MuseHand</string>
     <string name="dock_hide">隐藏悬浮球</string>
-    <string name="dock_hint">轻点继续对话，长按打开菜单</string>
+    <string name="dock_hint">轻点对话，长按后上滑打开应用，下滑隐藏悬浮球，松手执行</string>
     <string name="end_done">手机操作已结束，执行过程中没有收到错误提示。</string>
     <string name="end_failed">操作已结束，有步骤未能执行成功。请检查当前页面。</string>
     <string name="end_stop">你已停止本次操作，我不会继续执行。</string>

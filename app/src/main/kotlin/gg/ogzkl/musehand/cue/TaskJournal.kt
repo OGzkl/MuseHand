@@ -233,11 +233,11 @@ internal class TaskJournal(private val context: Context) {
             evidence.forget("search_open")
             searchOpenDigest = null
         }
-        if (Regex("路线|导航|怎么走|公交换乘").containsMatchIn(text)) {
+        if (ROUTE_PATTERN.containsMatchIn(text)) {
             requested.add("route")
             evidence.require("route", setOf(FactKind.RESULT_VISIBLE))
         }
-        if (Regex("价格|报价|比价|多少钱|最低价").containsMatchIn(text)) {
+        if (QUOTE_PATTERN.containsMatchIn(text)) {
             requested.add("quote")
             evidence.require("quote", setOf(FactKind.RESULT_VISIBLE))
         }
@@ -344,9 +344,12 @@ internal class TaskJournal(private val context: Context) {
     companion object {
         private val SEARCH_OPEN = Regex("""(?:并|然后|再|后|，|,)\s*(?:点击进入|打开|进入)""")
         private val NO_OPEN = Regex("""(?:不要|别|不用|禁止|无需)\s*(?:点击|打开|进入)""")
+        private val ROUTE_PATTERN = Regex("路线|导航|怎么走|公交换乘")
+        private val QUOTE_PATTERN = Regex("价格|报价|比价|多少钱|最低价")
+        private val WHITESPACE_PATTERN = Regex("""\s+""")
         private fun queryDigest(query: String): String =
             java.security.MessageDigest.getInstance("SHA-256")
-                .digest(query.trim().replace(Regex("""\s+"""), " ").toByteArray())
+                .digest(query.trim().replace(WHITESPACE_PATTERN, " ").toByteArray())
                 .take(6).joinToString("") { "%02x".format(it) }
 
         private val DEVICE_INTENT_PATTERN =

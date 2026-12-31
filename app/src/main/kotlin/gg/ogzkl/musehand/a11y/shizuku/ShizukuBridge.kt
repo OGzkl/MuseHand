@@ -3,6 +3,7 @@
 
 package gg.ogzkl.musehand.a11y.shizuku
 
+import android.animation.ValueAnimator
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
@@ -175,7 +176,7 @@ object ShizukuBridge {
         }
         _state.value = next
         if (next != ShizukuState.READY) {
-            animationsZeroActive = false
+            clearTaskAnimationBoostState()
             boundService?.let { runCatching { it.setTaskBoost(false, taskOwner) } }
             boundService = null
             binding = false
@@ -213,17 +214,34 @@ object ShizukuBridge {
     }
 
     private val taskOwner = android.os.Binder()
+    private val _taskAnimationBoostActive = MutableStateFlow(false)
+    val taskAnimationBoostActive: StateFlow<Boolean> = _taskAnimationBoostActive.asStateFlow()
+    @Volatile internal var userDisabledAnimationsBeforeBoost: Boolean = false
+        private set
     @Volatile internal var animationsZeroActive: Boolean = false
         private set
+
+    private fun clearTaskAnimationBoostState() {
+        animationsZeroActive = false
+        _taskAnimationBoostActive.value = false
+        userDisabledAnimationsBeforeBoost = false
+    }
 
     fun setTaskBoost(context: Context, prefs: AppPrefs, enabled: Boolean) {
         val remote = if (enabled) service(context, prefs) else boundService
         if (remote != null) {
             val scale = prefs.taskScale.value
+            if (enabled && !_taskAnimationBoostActive.value) {
+                userDisabledAnimationsBeforeBoost =
+                    !runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
+            }
             val ok = runCatching { remote.setScaledBoost(enabled, taskOwner, scale) }.getOrDefault(false)
-            animationsZeroActive = enabled && ok && scale == "0"
+            val activeZero = enabled && ok && scale == "0"
+            animationsZeroActive = activeZero
+            _taskAnimationBoostActive.value = activeZero
+            if (!enabled) userDisabledAnimationsBeforeBoost = false
         } else {
-            animationsZeroActive = false
+            clearTaskAnimationBoostState()
         }
     }
 
@@ -236,7 +254,7 @@ object ShizukuBridge {
         pendingEnable = false
         prefs.setShizukuEnabled(false)
         _lastNotice.value = null
-        animationsZeroActive = false
+        clearTaskAnimationBoostState()
         boundService?.let { runCatching { it.setTaskBoost(false, taskOwner) } }
         unbindService()
     }
@@ -285,6 +303,7 @@ object ShizukuBridge {
         boundService = null
         binding = false
         serviceArgs = null
+        clearTaskAnimationBoostState()
         _state.value = ShizukuState.NOT_INSTALLED
         _lastNotice.value = null
     }

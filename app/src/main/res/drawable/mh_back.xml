@@ -5,16 +5,40 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Deep anodized sapphire-obsidian stage with top-left directional key light -->
     <path android:pathData="M0,0H108V108H0Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
-                android:centerX="53"
-                android:centerY="48"
-                android:gradientRadius="58"
-                android:startColor="#322C25"
-                android:centerColor="#221F1B"
-                android:endColor="#191714" />
+                android:centerX="46"
+                android:centerY="24"
+                android:gradientRadius="68"
+                android:startColor="#2D3346"
+                android:centerColor="#141722"
+                android:endColor="#06070B" />
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle CNC-machined recessed circular dial depression -->
+    <path
+        android:fillColor="#470A0C12"
+        android:pathData="M54.0,23.2 a30.8,30.8 0,1 1,0 61.6 a30.8,30.8 0,1 1,0 -61.6 Z" />
+
+    <!-- Whisper-fine machined rim specular catchlight -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="0.95"
+        android:pathData="M54.0,23.2 a30.8,30.8 0,1 1,0 61.6 a30.8,30.8 0,1 1,0 -61.6 Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="22"
+                android:startY="22"
+                android:endX="86"
+                android:endY="86"
+                android:startColor="#1FFFFFFF"
+                android:centerColor="#05FFFFFF"
+                android:endColor="#14F6D9AC" />
         </aapt:attr>
     </path>
 </vector>
