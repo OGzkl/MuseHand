@@ -44,8 +44,7 @@ internal fun ChatTimeline(lines: List<ChatLine>, name: String, limit: Dp, modifi
         if (latest?.mine == true || state.firstVisibleItemIndex <= 1) state.animateScrollToItem(0)
     }
     LazyColumn(modifier, state = state, reverseLayout = true,
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
-        contentPadding = PaddingValues(vertical = 10.dp)) {
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)) {
         items(lines.size, key = { lines[lines.lastIndex - it].id }) { position ->
             val index = lines.lastIndex - position
             val line = lines[index]

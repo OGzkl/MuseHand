@@ -4,7 +4,9 @@
 package gg.ogzkl.musehand.core.command
 
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -39,29 +41,46 @@ class CommandGate {
         }
     }
 
+    /** Cancels a reserved ticket that will never enter, waking the next waiter immediately (#05). */
+    fun cancel(ticket: Ticket) = synchronized(lock) {
+        ticket.expired = true
+        pending.remove(ticket)
+        ticket.wake.complete(Unit)
+        wakeNext()
+    }
+
     /** True when it is this ticket's turn; then [leave] must follow. False after the limit or when expired. */
     suspend fun enter(ticket: Ticket): Boolean {
+        if (!coroutineContext.isActive) {
+            cancel(ticket)
+            throw CancellationException("cancelled before gate enter")
+        }
         val mustWait = synchronized(lock) { !ticket.expired && (occupied || pending.firstOrNull() !== ticket) }
         var woke = !mustWait
         try {
             if (mustWait) woke = withTimeoutOrNull(ticket.limitMs) { ticket.wake.await() } != null
         } catch (e: CancellationException) {
-            synchronized(lock) {
-                pending.remove(ticket)
-                wakeNext()
-            }
+            cancel(ticket)
             throw e
         }
-        synchronized(lock) {
-            if (woke && !occupied && pending.firstOrNull() === ticket && !ticket.expired) {
+        val stillActive = coroutineContext.isActive
+        val acquired = synchronized(lock) {
+            if (stillActive && woke && !occupied && pending.firstOrNull() === ticket && !ticket.expired) {
                 pending.removeFirst()
                 occupied = true
-                return true
+                true
+            } else {
+                ticket.expired = true
+                pending.remove(ticket)
+                wakeNext()
+                false
             }
-            pending.remove(ticket)
-            wakeNext()
-            return false
         }
+        if (!stillActive) {
+            if (acquired) leave()
+            throw CancellationException("cancelled during gate enter")
+        }
+        return acquired
     }
 
     fun leave() = synchronized(lock) {
@@ -81,6 +100,7 @@ class CommandGate {
     }
 
     val waiting: Int get() = synchronized(lock) { pending.size }
+    val isOccupied: Boolean get() = synchronized(lock) { occupied }
 
     private fun wakeNext() {
         if (!occupied) pending.firstOrNull()?.wake?.complete(Unit)
@@ -94,7 +114,7 @@ object CommandLimits {
         "camera.capture" to 4.0, "phone.type" to 12.0, "phone.home" to 6.0, "phone.open" to 14.0, "phone.run" to 60.0,
     )
 
-    /** What is left of Muse's timeout after the longest run and 2 s for the way back, 1–20 s. */
+    /** What is left of Muse's timeout after the longest run and 2 s for the way back, 1-20 s. */
     fun queueLimitMs(timeoutS: Double?, command: String): Long {
         if (timeoutS == null) return 20_000
         val s = (timeoutS - (longestRunS[command] ?: 10.0) - 2).coerceIn(1.0, 20.0)

@@ -20,7 +20,7 @@ internal object ScreenLayout {
         for (indices in groupIndices.values) {
             if (indices.size <= 1) continue
             val group = indices.map { items[it] }
-            if (group.count { it.clickable } > 1) continue
+            if (group.any { it.text.length > ScreenItems.MAX_CHARS } || group.count { it.clickable } > 1) continue
             if (group.all { it.column == null && it.listColumn == null } &&
                 group.count { it.text.isNotBlank() } >= 3 &&
                 group.maxOf { it.top } < group.minOf { it.bottom } &&
@@ -45,6 +45,7 @@ internal object ScreenLayout {
             if (i in dropped) null else mergedByFirst[i] ?: items[i]
         }
         val parentOf = findContainingParents(afterList)
+        for (i in parentOf.indices) if (parentOf[i] >= 0 && (afterList[i].text.length > ScreenItems.MAX_CHARS || afterList[parentOf[i]].text.length > ScreenItems.MAX_CHARS)) parentOf[i] = -1
         var anyAbsorbed = false
         val extraLabels = hashMapOf<Int, MutableList<String>>()
         val absorbedChildren = hashMapOf<Int, MutableList<ScreenItem>>()

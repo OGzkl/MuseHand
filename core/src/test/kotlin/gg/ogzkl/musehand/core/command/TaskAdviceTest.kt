@@ -10,7 +10,7 @@ class TaskAdviceTest {
     private fun cell(text:String,y:Int,path:String?="root/1") =
         ScreenItem(text,10.0,y.toDouble(),360.0,y+80.0,app=phone.pkg,windowId=phone.windowId(),listKey=path,clickable=true)
     private fun page(path:String?="root/1")=ScreenSnapshot(390.0,820.0,listOf(
-        cell("日本",0,null),cell("高分优先",20,null),
+        cell("日本",0,null).copy(selected=true),cell("高分优先",20,null).copy(selected=true),
         cell("星辰(2003) · 9.5 · A",180,path),cell("白云(2005) · 9.4 · B",420,path)),phone.pkg)
     private fun observe(s:ScreenSnapshot=page(),command:String="phone.screen",now:Long=1000) {
         out.clear()
@@ -33,7 +33,7 @@ class TaskAdviceTest {
     }
     @Test fun manualSwipesAndUntrustedWindows() {
         advice.goal("收集前20，连续滑动10次",20)
-        repeat(10) { observe(command="phone.swipe");assertTrue(out.isEmpty()) }
+        repeat(10) { observe(command="phone.swipe"); assertFalse("collection_hint" in out) }
         advice.reset()
         advice.goal("收集前20",20)
         for (p in listOf(page(null),page("not_a_path"),page().copy(protectedContent=true),

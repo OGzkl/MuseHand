@@ -4,14 +4,31 @@ package gg.ogzkl.musehand.core.command
 class InputDiagnostics {
     private val data = linkedMapOf<String,String>()
     private val health = mutableMapOf<String,Pair<Int,Long>>()
+    var responseDeadline = Long.MAX_VALUE
     var inputGeneration: Long? = null
         private set
-    fun reset(generation: Long? = null) { inputGeneration = generation; data.clear() }
+    fun reset(generation: Long? = null) { inputGeneration = generation; responseDeadline = Long.MAX_VALUE; data.clear() }
+    fun enabled(key: String) = (data["stage_$key"] ?: "ENABLED") == "ENABLED"
+    fun shadow(key: String) = data["stage_$key"] == "SHADOW_COMPARE"
+    fun wantsBody() = enabled("target_body") && data["body_requested"] == "true"
     fun snapshot():Map<String,String> = data.toMap()
     fun mark(key:String,value:Any) {
         if (key=="dispatch_ms") data["dispatch_at_uptime_ms"]=value.toString()
         val v=value.toString()
         if (v.length<=64 && v.all { it.isLetterOrDigit() || it=='_' || it=='-' || it=='.' }) data[key]=v
+    }
+    fun gesture(direction: String, delivered: Boolean?) {
+        val attempt = if (delivered == null) (data["gesture_attempts"]?.toIntOrNull() ?: 0) + 1
+            else data["gesture_attempts"]?.toIntOrNull() ?: return
+        mark("gesture_attempts", attempt)
+        if (attempt <= 32) {
+            mark("gesture_" + attempt + "_direction", direction)
+            mark("gesture_" + attempt + "_result", when (delivered) {
+                null -> "unknown"
+                true -> "delivered"
+                false -> "rejected"
+            })
+        }
     }
     fun dispatched(at:Long) {
         data["dispatch_at_uptime_ms"]?.toLongOrNull()?.let { mark("dispatch_duration_ms",(at-it).coerceAtLeast(0)) }

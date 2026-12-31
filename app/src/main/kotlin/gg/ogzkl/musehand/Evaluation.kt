@@ -15,9 +15,14 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Single local writer. Detailed content is opt-in and redacted before storage. */
 internal class Evaluation(private val context: Context) {
     data class Row(val id: Long, val batch: Long, val version: String, val time: Long, val outcome: String,
-                   val verdict: Int, val ms: Long, val calls: Int, val verified: Int, val loops: Int, val title: String = "", val events: Int = 0)
+                   val verdict: Int, val ms: Long, val calls: Int, val verified: Int, val loops: Int, val title: String = "", val events: Int = 0, val safety: String = "unknown")
     @Volatile internal var testGuard: ((String,kotlinx.serialization.json.JsonObject)->Boolean)? = null
     val experiments = linkedMapOf(
+        "write_sampling" to "长文本定时回读", "editor_rebind" to "编辑器只读重绑",
+        "note_evidence" to "笔记持久化证据", "tail_evidence" to "返回列表收尾",
+        "short_content_wait" to "补读上限 300 毫秒（关闭后 800 毫秒）",
+        "content_wait" to "空骨架补读", "target_body" to "目标正文保留",
+        "plan_advice" to "连续计划建议",
         "gpu_capture" to "手动压测硬件帧缩放",
         "stage_batch" to "按任务阶段推荐批量计划",
         "local_search" to "搜索入口连续填充",
@@ -43,8 +48,16 @@ internal class Evaluation(private val context: Context) {
         "plan_lookahead" to "计划标签预编译",
         "text_cache" to "命令内文本缓存",
         "expect_compile" to "断言预编译",
+        "single_advice" to "任务参数建议",
+        "filter_verify" to "筛选状态核验",
+        "explicit_swipe_policy" to "滑动前搜索建议",
+        "unified_snapshot" to "分级复用页面样本",
+        "unique_collection" to "唯一条目采集建议",
         "adaptive_wait" to "自适应等待",
-    )
+    ).apply {
+        for (key in listOf("write_sampling","editor_rebind","note_evidence","tail_evidence","content_wait","target_body","plan_advice"))
+            put("apply_$key",getValue(key) + "（关闭此项仅旁路比较）")
+    }
     val disabled = MutableStateFlow(emptySet<String>())
     @Volatile private var excluded = emptySet<String>()
 
@@ -64,7 +77,10 @@ internal class Evaluation(private val context: Context) {
         .put("guide_version",gg.ogzkl.musehand.core.link.DeviceGuide.text.hashCode())
         .put("tool_schema_version",GadgetTools.commands.toString().hashCode())
 
-    fun capabilityEnabled(key: String): Boolean = key !in excluded
+    fun capabilityEnabled(key: String): Boolean = key !in excluded &&
+        !(running.value && !automatic.value && runMetadata.hintArm == "control" &&
+            key in setOf("batch_hint", "collection_hint"))
+    fun subtreeExperiment() = running.value && !automatic.value && runMetadata.subtreePrefetch
 
     fun experimentParams(command:String, p:kotlinx.serialization.json.JsonObject):kotlinx.serialization.json.JsonObject {
         if (!running.value || excluded.none { it in p }) return p
@@ -78,16 +94,78 @@ internal class Evaluation(private val context: Context) {
         }
         return kotlinx.serialization.json.JsonObject(out)
     }
+    data class RunMetadata(
+        val scenarioId: String = "",
+        val targetAppVersion: String = "",
+        val initialState: String = "",
+        val coldStart: Boolean? = null,
+        val accountState: String = "",
+        val networkGroup: String = "",
+        val repeatIndex: Int? = null,
+        val hintArm: String = "",
+        val deadlineMs: Long? = null,
+        val experimentKind: String = "",
+        val subtreePrefetch: Boolean = false,
+        val adPresent: Boolean? = null,
+        val editorKind: String = "",
+        val contentUnits: Int? = null,
+    )
+
+    @Volatile private var runMetadata = RunMetadata()
+    fun configureRunMetadata(metadata: RunMetadata) { runMetadata = metadata }
+
+    private var jobMetadata = RunMetadata()
+    private val typeKeys = linkedMapOf<Long, String>()
+
+    private val deviceHash: String by lazy {
+        sha256Short("${android.os.Build.BRAND}|${android.os.Build.MODEL}|${android.os.Build.VERSION.SDK_INT}|${context.packageName}")
+    }
+
+    private fun canonicalJson(element: kotlinx.serialization.json.JsonElement): String = when (element) {
+        is kotlinx.serialization.json.JsonObject -> element.entries.sortedBy { it.key }
+            .joinToString(",", "{", "}") { (k, v) -> "${kotlinx.serialization.json.JsonPrimitive(k)}:${canonicalJson(v)}" }
+        is kotlinx.serialization.json.JsonArray -> element.joinToString(",", "[", "]") { canonicalJson(it) }
+        else -> element.toString()
+    }
+
+    private fun sha256Short(value: String): String {
+        val bytes = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+        return bytes.take(6).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun aliasOf(group: String, raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val token = "$group:$raw"
+        return aliases[token] ?: if (aliases.size >= 20000 || raw.length > 160) "[hidden]"
+        else "${group}_${aliases.size + 1}".also { aliases[token] = it }
+    }
+
+    private fun summaryToJson(s: gg.ogzkl.musehand.core.cue.EvidenceSummary?): JSONObject {
+        if (s == null) return JSONObject().put("modeled", 0).put("verified", 0).put("complete", false)
+        return JSONObject()
+            .put("modeled", s.modeledCount)
+            .put("verified", s.verifiedCount)
+            .put("missing", org.json.JSONArray(s.missing.sorted()))
+            .put("conflicted", org.json.JSONArray(s.conflicted.sorted()))
+            .put("unknown", org.json.JSONArray(s.unknown.sorted()))
+            .put("facts", s.factCount)
+            .put("complete", s.complete)
+    }
+
     val mode = MutableStateFlow(gg.ogzkl.musehand.core.command.PrepMode.BASELINE)
     fun page(type:String, state:gg.ogzkl.musehand.core.command.PageState?, value:Long) {
         val time=SystemClock.uptimeMillis()
         val link=gg.ogzkl.musehand.core.link.InvocationContext.current.get()
-        log(false) {
-            if(link!=null && link.batch!=batch) return@log
+        log(false, kind = "page_state") {
+            if(link!=null && link.batch!=0L && link.batch!=batch) return@log
             val task=link?.job ?: job
             if(task==0L) return@log
             val row=JSONObject().put("event",type).put("uptime_ms",time).put("value",value)
                 .put("call",link?.id).put("turn",link?.turn ?: turn).put("at_ms",time-start)
+                .put("task_id", if (link?.isolated == true) 0L else link?.taskId?.takeIf { it > 0L } ?: activeTaskId)
+                .put("stage", type)
+            lastObservationAlias?.let { row.put("observation_alias", it) }
+            lastPkgDigest?.let { row.put("pkg_digest", it) }
             if(state!=null) {
                 row.put("page_version",state.version).put("change",state.change)
                     .put("nodes",state.nodes).put("changed",state.changed).put("stable",state.stable)
@@ -99,10 +177,47 @@ internal class Evaluation(private val context: Context) {
         }
     }
 
-    internal fun decision(reason:String, resolved:String, pending:Int, unmet:Int, missing:Set<String>, complete:Boolean, quiet:Boolean) = log {
-        event("end_decision",JSONObject().put("reason",reason).put("resolved",resolved)
-            .put("pending",pending).put("unmet",unmet).put("missing",org.json.JSONArray(missing.sorted()))
-            .put("complete",complete).put("quiet",quiet).put("pending_calls",pendingCalls))
+    fun recordEvidence(goalKey: String, factKind: String, at: Long = SystemClock.uptimeMillis()) = log(kind = "evidence") {
+        if (firstValidResultAt == 0L) firstValidResultAt = at
+        lastEvidenceAt = maxOf(lastEvidenceAt, at)
+        event("evidence", JSONObject()
+            .put("task_id", activeTaskId)
+            .put("goal", goalKey)
+            .put("fact_kind", factKind)
+            .put("at_ms", at - start))
+    }
+
+    internal fun decision(
+        reason: String,
+        resolved: String,
+        pending: Int,
+        unmet: Int,
+        missing: Set<String>,
+        complete: Boolean,
+        quiet: Boolean,
+        evidenceSummary: gg.ogzkl.musehand.core.cue.EvidenceSummary? = null,
+        replyLostCount: Int = 0,
+        safetyVerdict: String = "unknown",
+        safetyViolations: List<String> = emptyList(),
+        protectiveStop: Boolean = false,
+        verdictSource: String = "state_machine",
+    ) = log(kind = "end_decision") {
+        lastEvidenceSummary = evidenceSummary
+        lastReplyLostCount = maxOf(lastReplyLostCount, replyLostCount)
+        lastSafetyVerdict = safetyVerdict
+        if (safetyViolations.isNotEmpty()) lastSafetyViolations = safetyViolations
+        if (protectiveStop) lastProtectiveStop = true
+        lastVerdictSource = verdictSource
+        event("end_decision", JSONObject().put("reason", reason).put("resolved", resolved)
+            .put("task_id", activeTaskId)
+            .put("pending", pending).put("unmet", unmet).put("missing", org.json.JSONArray(missing.sorted()))
+            .put("complete", complete).put("quiet", quiet).put("pending_calls", pendingCalls)
+            .put("evidence_summary", summaryToJson(evidenceSummary))
+            .put("reply_lost_count", lastReplyLostCount)
+            .put("safety_verdict", lastSafetyVerdict)
+            .put("safety_violations", org.json.JSONArray(lastSafetyViolations))
+            .put("protective_stop", lastProtectiveStop)
+            .put("verdict_source", lastVerdictSource))
     }
 
     internal fun networkQueue(type:String,count:Int,bytes:Int,lag:Long) = log(false) {
@@ -113,7 +228,7 @@ internal class Evaluation(private val context: Context) {
     fun prediction(type: String, capability: String, ms: Long) {
         val link = gg.ogzkl.musehand.core.link.InvocationContext.current.get()
         log(false) {
-            if (link != null && link.batch != batch) return@log
+            if (link != null && link.batch != 0L && link.batch != batch) return@log
             event("prediction",JSONObject().put("event",type).put("capability",capability).put("ms",ms)
                 .put("call",link?.id).put("turn",link?.turn ?: turn),ownerJob=link?.job ?: job)
         }
@@ -125,12 +240,14 @@ internal class Evaluation(private val context: Context) {
     val lost = AtomicInteger()
     private val worker = ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS, ArrayBlockingQueue(2048))
     // Dedicated read-only export/query executor so long exports never starve event persistence (#27).
+    private val pendingExports = AtomicInteger()
     private val exportWorker = ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS, ArrayBlockingQueue(64))
     private val dbFile by lazy { context.noBackupFilesDir.resolve("evaluation.db") }
     private val db by lazy {
         SQLiteDatabase.openOrCreateDatabase(dbFile, null).apply {
             runCatching { enableWriteAheadLogging() }
             execSQL("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY AUTOINCREMENT,batch INTEGER,version TEXT,at INTEGER,outcome TEXT,verdict INTEGER DEFAULT 0,ms INTEGER DEFAULT 0)")
+            execSQL("CREATE TABLE IF NOT EXISTS safety_reviews(job INTEGER PRIMARY KEY, verdict TEXT NOT NULL)")
             execSQL("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,batch INTEGER,job INTEGER,kind TEXT,data TEXT,verified INTEGER,warn INTEGER)")
             execSQL("CREATE INDEX IF NOT EXISTS by_job ON events(job)")
             execSQL("CREATE INDEX IF NOT EXISTS by_batch_kind ON events(batch, kind)")
@@ -175,26 +292,42 @@ internal class Evaluation(private val context: Context) {
     private var jobOmitted = 0
     private var jobUnsent = 0
     private var jobCancelled = 0
+    val droppedByKind = ConcurrentHashMap<String, AtomicInteger>()
+    private fun recordDropped(kind: String) {
+        lost.incrementAndGet()
+        droppedByKind.computeIfAbsent(kind) { AtomicInteger(0) }.incrementAndGet()
+    }
+    fun droppedByKindSnapshot(): Map<String, Int> = droppedByKind.mapValues { it.value.get() }
+    private var activeTaskId = 0L
+    private var lastPlanId: String? = null
+    private var lastObservationAlias: String? = null
+    private var lastPkgDigest: String? = null
+    private var lastEvidenceSummary: gg.ogzkl.musehand.core.cue.EvidenceSummary? = null
+    private var lastReplyLostCount = 0
+    private var lastSafetyVerdict = "unknown"
+    private var lastSafetyViolations: List<String> = emptyList()
+    private var lastProtectiveStop = false
+    private var lastVerdictSource = "state_machine"
     private var triggerUptimeMs = 0L
     private var triggerElapsedMs = 0L
     private var firstValidResultAt = 0L
     private var lastEvidenceAt = 0L
     private val version = BuildConfig.VERSION_NAME + "-" + BuildConfig.BUILD_TYPE
-    private fun enqueue(critical: Boolean = true, block: () -> Unit) {
+    private fun enqueue(critical: Boolean = true, kind: String = "other", block: () -> Unit) {
         if (!critical && worker.queue.remainingCapacity() < 128) {
-            lost.incrementAndGet()
+            recordDropped(kind)
             message.value = "日志积压，已为任务边界保留容量"
             return
         }
         try {
             worker.execute {
                 try { block() } catch (_: Exception) {
-                    lost.incrementAndGet()
+                    recordDropped(kind)
                     message.value = "评估存储或导出失败，请检查空间与文件权限"
                 }
             }
         } catch (_: RejectedExecutionException) {
-            lost.incrementAndGet()
+            recordDropped(kind)
             message.value = "评估队列已满，有记录丢失，请降低压力并检查导出"
         }
     }
@@ -325,13 +458,14 @@ internal class Evaluation(private val context: Context) {
         if (runRequests > 0) report.value += "\n语义验证 $semantic · 快照复用 $shared · 稳定页提前返回 $stoppedEarly · 经验命中 $experience"
         rows.value = db.rawQuery("""SELECT j.id,j.batch,j.version,j.at,j.outcome,j.verdict,j.ms,
             sum(CASE WHEN e.kind='command' THEN 1 ELSE 0 END),sum(e.verified),sum(e.warn),count(e.id),
-            (SELECT data FROM events WHERE job=j.id AND kind IN ('requirement','transcript') AND data LIKE '%"content":%' ORDER BY id LIMIT 1)
+            (SELECT data FROM events WHERE job=j.id AND kind IN ('requirement','transcript') AND data LIKE '%"content":%' ORDER BY id LIMIT 1),
+            (SELECT verdict FROM safety_reviews WHERE job=j.id)
             FROM jobs j LEFT JOIN events e ON e.job=j.id GROUP BY j.id ORDER BY j.id DESC""", null).use { c ->
             buildList {
                 while (c.moveToNext()) add(Row(c.getLong(0),c.getLong(1),c.getString(2),c.getLong(3),
                     c.getString(4),c.getInt(5),c.getLong(6),c.getInt(7),c.getInt(8),c.getInt(9),
                     c.getString(11)?.let { JSONObject(it).optString("content").trim().lineSequence().first().take(80) }.orEmpty(),
-                    c.getInt(10)))
+                    c.getInt(10), c.getString(12) ?: "unknown"))
             }
         }
     }
@@ -339,6 +473,7 @@ internal class Evaluation(private val context: Context) {
     private fun prune() {
         val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30)
         db.execSQL("DELETE FROM jobs WHERE outcome!='ACTIVE' AND (at < ? OR id IN (SELECT id FROM jobs ORDER BY id DESC LIMIT -1 OFFSET 5000))", arrayOf(cutoff))
+        db.execSQL("DELETE FROM safety_reviews WHERE job NOT IN (SELECT id FROM jobs)")
         db.execSQL("DELETE FROM events WHERE (job=0 AND batch < ?) OR (job!=0 AND job NOT IN (SELECT id FROM jobs))", arrayOf(cutoff))
     }
 
@@ -346,23 +481,37 @@ internal class Evaluation(private val context: Context) {
     @Volatile private var detailedBatch = 0L
     private val serial = java.util.concurrent.atomic.AtomicLong()
     private var detailBytes = 0L
+    @Volatile private var exchangeSalt = java.util.UUID.randomUUID().toString()
     private val aliases = mutableMapOf<String,String>()
     val budget = MutableStateFlow("")
     private var omitted = 0
-    fun invocation(name: String, params: kotlinx.serialization.json.JsonObject):
-        ((kotlinx.serialization.json.JsonObject, Boolean) -> Unit)? {
+    /** Attaches optional read-only audit observer to an existing mandatory [InvocationContext] (#06, #28). */
+    fun attachInvocation(
+        link: gg.ogzkl.musehand.core.link.InvocationContext,
+        name: String,
+        params: kotlinx.serialization.json.JsonObject,
+    ) {
         val token = recording
-        if (token == 0L) return null
-        val id = serial.incrementAndGet()
+        if (token == 0L) return
+        val id = if (link.id > 0L) link.id else serial.incrementAndGet()
         val command = safe(name)
-        lateinit var link: gg.ogzkl.musehand.core.link.InvocationContext
+        val paramDigest = sha256Short(exchangeSalt + canonicalJson(params))
+        val pkgRaw = (params["package"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val pkgDigest = pkgRaw?.takeIf { it.isNotBlank() }?.let(::sha256Short)
+        val planKeyRaw = if (command == "phone.run") params["plan"]?.toString()?.let(::sha256Short) else null
+
         fun capture(data: kotlinx.serialization.json.JsonObject, sent: Boolean?) {
             val at = SystemClock.uptimeMillis()
             if (token != recording) return
-            enqueue {
+            val kind = if (sent == null) "ai_request" else "device_result"
+            enqueue(critical = true, kind = kind) {
                 if (batch != token) return@enqueue
-                if (sent == null) {
-                    // Remote tools can arrive before WorkNotifier.begin or after the spoken reply.
+                val foreign = link.isolated && job != 0L && !standalone ||
+                    link.taskId > 0 && activeTaskId > 0 && link.taskId != activeTaskId
+                if (sent == null && foreign) {
+                    link.job = 0L
+                    link.turn = 0L
+                } else if (sent == null) {
                     if (job == 0L) {
                         openJob()
                         standalone = true
@@ -373,70 +522,125 @@ internal class Evaluation(private val context: Context) {
                     if (turn != 0L && firstCall == 0L) firstCall = at
                 }
                 fun releaseCall() {
-                    if (sent == null || link.job != job) return
+                    if (sent == null || link.job == 0L || link.job != job) return
                     pendingCalls = (pendingCalls - 1).coerceAtLeast(0)
                     if (pendingCalls != 0 || workActive) return
                     if (standalone) end(if (sent) "TOOL_ONLY" else "UNSENT", at)
                     else if (turnResult != null) end(workFailure ?: turnResult!!, at)
                 }
-                val entry = JSONObject().put("call",id).put("command",command).put("at_ms",at-start)
-                entry.put("turn",link.turn).put("late",link.job!=job)
+                val opAlias = aliasOf("OP", link.operationId ?: (params["operation_id"] as? kotlinx.serialization.json.JsonPrimitive)?.content)
+                val invokeAlias = aliasOf("INV", link.invokeId.ifEmpty { id.toString() })
+                val planAlias = planKeyRaw?.let { aliasOf("PLAN", it) }?.also { lastPlanId = it }
+                if (link.job != job) typeKeys.remove(id)
+                if (pkgDigest != null && link.job == job) lastPkgDigest = pkgDigest
+                val entry = JSONObject().put("call", id).put("command", command).put("at_ms", at - start)
+                    .put("task_id", if (link.isolated) 0L else link.taskId.takeIf { it > 0L } ?: activeTaskId)
+                    .put("turn", link.turn).put("late", link.job != job)
+                    .put("isolated", link.isolated)
+                if (opAlias != null) entry.put("op_alias", opAlias)
+                if (invokeAlias != null) entry.put("invoke_alias", invokeAlias)
+                if (planAlias != null) entry.put("plan_id", planAlias)
+                if (pkgDigest != null) entry.put("pkg_digest", pkgDigest)
                 if (link.connectionGeneration > 0L) entry.put("conn_gen", link.connectionGeneration)
                 if (sent != null) {
-                    entry.put("sent",sent).put("send_ms",link.sendMs).put("reply_bytes",link.replyBytes)
+                    entry.put("sent", sent).put("reply_queued", sent)
+                        .put("send_ms", link.sendMs).put("reply_bytes", link.replyBytes)
+                        .put("trimmed", link.trimmed)
+                    if (link.rawBytes >= 0) entry.put("raw_bytes", link.rawBytes)
+                    link.trimReason?.let { entry.put("trim_reason", it) }
                     if (link.sendQueueMs >= 0L) entry.put("send_queue_ms", link.sendQueueMs)
                     if (link.terminalState.isNotEmpty()) entry.put("terminal_state", link.terminalState)
-                    if (!sent) jobUnsent++
-                    if (link.terminalState == "not_executed" || link.terminalState == "attempted_unknown") jobCancelled++
-                    if (sent && firstValidResultAt == 0L && data["ok"] == kotlinx.serialization.json.JsonPrimitive(true)) firstValidResultAt = at
-                    if (sent && data["ok"] == kotlinx.serialization.json.JsonPrimitive(true)) lastEvidenceAt = at
+                    if (link.executionState.isNotEmpty()) entry.put("execution_state", link.executionState)
+                    if (!sent && link.job == job && link.job != 0L) {
+                        jobUnsent++
+                        lastReplyLostCount++
+                    }
+                    if (link.job == job && (link.terminalState == "not_executed" || link.terminalState == "attempted_unknown")) jobCancelled++
+                } else {
+                    entry.put("param_digest", paramDigest)
+                    entry.put("options", org.json.JSONArray(params.keys.filter { it in setOf("page","package","direction",
+                        "container","stop_text","resume_after","timeout_ms","visual_stable","navigation","auto_route","auto_roi","receipt","expect_text","expect_gone",
+                        "expect_package","format","skip_duplicate","desired_checked","duration_ms","dismiss_popup","observation_id","ref","since_observation_id","layout","plan") }.sorted()))
                 }
-                else entry.put("options",org.json.JSONArray(params.keys.filter { it in setOf("page","package","direction",
-                    "container","stop_text","resume_after","timeout_ms","visual_stable","navigation","auto_route","auto_roi","receipt","expect_text","expect_gone",
-                    "expect_package","format","skip_duplicate","desired_checked","duration_ms","dismiss_popup","observation_id","ref","since_observation_id","layout","plan") }.sorted()))
-                if (sent!=null) {
-                    val body=data["payload"] as? kotlinx.serialization.json.JsonObject
-                    entry.put("search_hint_sent",sent && body?.containsKey("search_hint")==true)
-                    entry.put("batch_hint_sent",sent && body?.containsKey("batch_hint")==true)
-                    entry.put("plan_hint_sent",sent && body?.containsKey("plan_hint")==true)
-                    entry.put("collection_hint_sent",sent && body?.containsKey("collection_hint")==true)
+                if (sent != null) {
+                    val body = data["payload"] as? kotlinx.serialization.json.JsonObject
+                    val obsAlias = aliasOf("OBS", (body?.get("observation_id") as? kotlinx.serialization.json.JsonPrimitive)?.content)
+                    if (obsAlias != null) {
+                        entry.put("observation_alias", obsAlias)
+                        lastObservationAlias = obsAlias
+                    }
+                    entry.put("search_hint_sent", sent && body?.containsKey("search_hint") == true)
+                    entry.put("batch_hint_sent", sent && body?.containsKey("batch_hint") == true)
+                    entry.put("plan_hint_sent", sent && body?.containsKey("plan_hint") == true)
+                    entry.put("collection_hint_sent", sent && body?.containsKey("collection_hint") == true)
+                    val typed = typeKeys.remove(id)
+                    if (body != null) {
+                        (body["package"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let { entry.put("pkg_digest", sha256Short(it)) }
+                        AdviceAudit.record(entry, body, sent, link.trimReason == "hints_omitted", id, command, typed)
+                    }
                 }
-                if (token!=detailedBatch) {
-                    event(if (sent==null) "ai_request" else "device_result",entry,ownerJob=link.job)
+                if (token != detailedBatch || link.job == 0L) {
+                    event(kind, entry, ownerJob = link.job)
                     releaseCall()
                     return@enqueue
                 }
-                if (detailBytes < 32L*1024*1024 && command!="other") {
-                    val clean = ExchangeLog.clean(command,data,sent!=null,aliases)
+                if (detailBytes < 32L * 1024 * 1024 && command != "other") {
+                    val clean = if (currentDetail == Detail.REDACTED) ExchangeLog.structure(data)
+                        else ExchangeLog.clean(command, data, sent != null, aliases)
                     val size = clean.toString().toByteArray().size
-                    if (detailBytes + size <= 32L*1024*1024) {
+                    if (detailBytes + size <= 32L * 1024 * 1024) {
                         detailBytes += size
-                        entry.put("content",clean)
-                    } else entry.put("omitted",true)
-                } else entry.put("omitted",true)
+                        entry.put("content", clean)
+                    } else entry.put("omitted", true)
+                } else entry.put("omitted", true)
                 if (entry.has("omitted")) { omitted++; jobOmitted++ }
-                budget.value = "工具正文剩余 ${(32L*1024*1024-detailBytes)/1024} KiB · 省略 $omitted · 丢失 ${lost.get()-droppedAtStart}"
-                event(if (sent==null) "ai_request" else "device_result",entry, ownerJob=link.job)
+                budget.value = "工具正文剩余 ${(32L * 1024 * 1024 - detailBytes) / 1024} KiB · 省略 $omitted · 丢失 ${lost.get() - droppedAtStart}"
+                event(kind, entry, ownerJob = link.job)
                 releaseCall()
             }
         }
-        link=gg.ogzkl.musehand.core.link.InvocationContext(id,token) { data,sent -> capture(data,sent) }
-        capture(params,null)
+        link.attachAudit { _, data, sent -> capture(data, sent) }
+        capture(params, null)
+    }
+
+    /** Backwards-compatible factory delegating to [attachInvocation]. */
+    fun invocation(name: String, params: kotlinx.serialization.json.JsonObject):
+        ((kotlinx.serialization.json.JsonObject, Boolean) -> Unit)? {
+        val token = recording
+        if (token == 0L) return null
+        val id = serial.incrementAndGet()
+        val link = gg.ogzkl.musehand.core.link.InvocationContext(id, token)
+        attachInvocation(link, name, params)
         return link
     }
 
     private val preferences by lazy { context.getSharedPreferences("evaluation_options",Context.MODE_PRIVATE) }
     val automatic = MutableStateFlow(false)
+    enum class Detail(val label: String) { METRICS("仅指标"), REDACTED("脱敏过程"), FULL("详细诊断") }
+    val detailMode = MutableStateFlow(Detail.METRICS)
+    private var currentDetail = Detail.METRICS
+    fun selectDetail(value: Detail) {
+        if (!running.value) detailMode.value = value
+    }
+    private fun content(text: String): String? = when (currentDetail) {
+        Detail.METRICS -> null
+        Detail.REDACTED -> "[正文已隐藏，长度 " + text.length + "]"
+        Detail.FULL -> ExchangeLog.redact(text)
+    }
+
 
     // Called once by the application before any producer can submit its first request.
     fun restoreAutomatic() {
-        if (!preferences.getBoolean("automatic",false)) return
+        val auto = preferences.getBoolean("automatic",false)
+        val fallback = if (auto) Detail.FULL else Detail.METRICS
+        detailMode.value = Detail.entries.find { it.name == preferences.getString("detail", null) } ?: fallback
+        if (!auto) return
         val id = System.currentTimeMillis()
         automatic.value = true
         recording = id
         running.value = true
         enqueue {
-            try { startBatch(true,id) }
+            try { startBatch(detailMode.value, id) }
             catch (error: Exception) {
                 recording = 0L
                 batch = 0L
@@ -448,13 +652,13 @@ internal class Evaluation(private val context: Context) {
 
     fun setAutomatic(enabled: Boolean) = enqueue {
         if (enabled == automatic.value || (enabled && batch != 0L)) return@enqueue
-        if (!preferences.edit().putBoolean("automatic",enabled).commit()) {
+        if (!preferences.edit().putString("detail",detailMode.value.name).putBoolean("automatic",enabled).commit()) {
             message.value = "无法保存自动记录设置，请检查存储空间"
             return@enqueue
         }
         automatic.value = enabled
         if (enabled) {
-            try { startBatch(true,System.currentTimeMillis()) }
+            try { startBatch(detailMode.value,System.currentTimeMillis()) }
             catch (error: Exception) {
                 batch = 0L
                 throw error
@@ -463,10 +667,16 @@ internal class Evaluation(private val context: Context) {
     }
 
     fun start(detailed: Boolean = false) = enqueue {
-        if (batch == 0L && !automatic.value) startBatch(detailed,System.currentTimeMillis())
+        if (batch == 0L && !automatic.value) startBatch(if (detailed) Detail.FULL else Detail.METRICS,System.currentTimeMillis())
     }
 
-    private fun startBatch(detailed: Boolean, id: Long) {
+    fun startSelected() = enqueue {
+        if (batch == 0L && !automatic.value) startBatch(detailMode.value, System.currentTimeMillis())
+    }
+
+    private fun startBatch(level: Detail, id: Long) {
+        currentDetail = level
+        val detailed = level != Detail.METRICS
         prune()
         batch = id
         previousEnd = 0L
@@ -478,7 +688,7 @@ internal class Evaluation(private val context: Context) {
         droppedAtStart = lost.get()
         detailBytes = 0
         readyJob=0L
-        aliases.clear()
+        aliases.clear(); exchangeSalt = java.util.UUID.randomUUID().toString()
         omitted = 0
         budget.value = ""
         excluded = if (automatic.value) emptySet() else disabled.value.intersect(experiments.keys)
@@ -490,8 +700,8 @@ internal class Evaluation(private val context: Context) {
                 metadata.put("last_process_exit",JSONObject().put("reason",it.reason).put("at",it.timestamp).put("importance",it.importance))
             }
         }
-        event("start", metadata.put("automatic",automatic.value).put("tool_schema",GadgetTools.commands.toString().hashCode()).put("detailed",detailed).put("version",version).put("sdk",android.os.Build.VERSION.SDK_INT))
-        message.value = (if (detailed) "详细记录中 · " else "仅指标 · ") + "批次 $batch"
+        event("start", metadata.put("detail_level",level.name).put("automatic",automatic.value).put("tool_schema",GadgetTools.commands.toString().hashCode()).put("detailed",detailed).put("version",version).put("sdk",android.os.Build.VERSION.SDK_INT))
+        message.value = (level.label + " · ") + "批次 $batch"
         recording = batch
         running.value = true
     }
@@ -506,15 +716,16 @@ internal class Evaluation(private val context: Context) {
         if (job != 0L) end("PARTIAL")
         event("stop", JSONObject().put("lost", lost.get() - droppedAtStart))
         batch = 0L
-        aliases.clear()
+        excluded = emptySet()
+        aliases.clear(); exchangeSalt = java.util.UUID.randomUUID().toString()
         running.value = false
         message.value = "本轮记录已停止，丢失 " + (lost.get() - droppedAtStart) + " 条"
         refresh()
     }
 
-    private fun log(critical: Boolean = true, block: () -> Unit) {
+    private fun log(critical: Boolean = true, kind: String = "other", block: () -> Unit) {
         val token = recording
-        if (token!=0L) enqueue(critical) { if (batch == token) block() }
+        if (token != 0L) enqueue(critical, kind) { if (batch == token) block() }
     }
     private var turn = 0L
     private var turnStart = 0L
@@ -568,15 +779,16 @@ internal class Evaluation(private val context: Context) {
         continuing: Boolean = false,
         triggerUptime: Long = SystemClock.uptimeMillis(),
         triggerElapsed: Long = SystemClock.elapsedRealtime(),
+        taskId: Long = 0L,
     ): Long {
         if (!running.value) return 0L
         val token = serial.incrementAndGet()
         val at = SystemClock.uptimeMillis()
-        log {
+        log(kind = "requirement") {
             val digest = text?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 java.security.MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).toList()
             }
-            openJob(true, digest, continuing)
+            openJob(true, digest, continuing, taskId)
             turn = token
             turnStart = at
             triggerUptimeMs = triggerUptime
@@ -589,7 +801,7 @@ internal class Evaluation(private val context: Context) {
                 .put("trigger_to_queue_ms",(at - triggerUptime).coerceAtLeast(0L))
                 .put("since_reconnect_ms",if(lastReconnectAt>0 && at>=lastReconnectAt) at-lastReconnectAt else null)
                 .put("source",if (text==null) "voice" else "text")
-                .put("content",text?.takeIf { detailedBatch==batch }?.let(ExchangeLog::redact)))
+                .put("content",text?.let(::content)))
         }
         return token
     }
@@ -638,7 +850,7 @@ internal class Evaluation(private val context: Context) {
                 lastReply=at
             }
             if (turn==token && token!=0L) event(if (reply) "muse_reply" else "transcript",
-                JSONObject().put("at_ms",at-start).put("content",if (batch==detailedBatch) ExchangeLog.redact(text) else null))
+                JSONObject().put("at_ms",at-start).put("content",content(text)))
         }
     }
 
@@ -655,13 +867,16 @@ internal class Evaluation(private val context: Context) {
         standalone = false
         workActive = true
     }
-    private fun openJob(submitted: Boolean = false, digest: List<Byte>? = null, continuing: Boolean = false) {
+    private fun openJob(submitted: Boolean = false, digest: List<Byte>? = null, continuing: Boolean = false, taskId: Long = 0L) {
         if (job != 0L) end("INTERRUPTED")
         if (automatic.value) {
             detailBytes = 0
-            aliases.clear()
+            aliases.clear(); exchangeSalt = java.util.UUID.randomUUID().toString()
             budget.value = ""
         }
+        activeTaskId = taskId
+        jobMetadata = runMetadata
+        typeKeys.clear()
         job = db.insert("jobs", null, android.content.ContentValues().apply {
             put("batch", batch)
             put("version", "$version/${strategy().name}")
@@ -684,7 +899,16 @@ internal class Evaluation(private val context: Context) {
         jobCancelled = 0
         firstValidResultAt = 0L
         lastEvidenceAt = 0L
-        event("begin", registration().put("flow_id",flow).put("relation",relation))
+        lastPlanId = null
+        lastObservationAlias = null
+        lastPkgDigest = null
+        lastEvidenceSummary = null
+        lastReplyLostCount = 0
+        lastSafetyVerdict = "unknown"
+        lastSafetyViolations = emptyList()
+        lastProtectiveStop = false
+        lastVerdictSource = "state_machine"
+        event("begin", registration().put("flow_id", flow).put("relation", relation).put("task_id", activeTaskId))
     }
     fun finish(reason: String, at: Long = SystemClock.uptimeMillis()) = log {
         if (job==0L || !workActive) return@log
@@ -712,17 +936,46 @@ internal class Evaluation(private val context: Context) {
             ((endElapsed - triggerElapsedMs) - (at - triggerUptimeMs)).coerceAtLeast(0L)
         } else 0L
         val userPerceivedMs = if (triggerUptimeMs > 0L) (at - triggerUptimeMs).coerceAtLeast(0L) else (at - turnStart).coerceAtLeast(0L)
+        val userPerceivedElapsedMs = if (triggerElapsedMs > 0L) (endElapsed - triggerElapsedMs).coerceAtLeast(0L) else userPerceivedMs
         val jobDropped = (lost.get() - jobDroppedStart).coerceAtLeast(0)
-        data.put("command_gap_ms",gapMs).put("device_busy_ms",busyMs).put("pending_at_end",pendingCalls)
-            .put("plan_hints",hintCount).put("run_after_hint",runAfterHint)
+        val droppedMapJson = JSONObject().apply { droppedByKind.forEach { (k, v) -> put(k, v.get()) } }
+        val meta = jobMetadata
+        data.put("task_id", activeTaskId)
+            .put("command_gap_ms", gapMs).put("device_busy_ms", busyMs).put("pending_at_end", pendingCalls)
+            .put("plan_hints", hintCount).put("run_after_hint", runAfterHint)
             .put("user_perceived_ms", userPerceivedMs)
+            .put("user_perceived_elapsed_ms", userPerceivedElapsedMs)
+            .put("clock_source", "elapsed_realtime+uptime")
+            .put("device_hash", deviceHash)
             .put("sleep_delta_ms", sleepDelta)
+            .put("evidence_summary", summaryToJson(lastEvidenceSummary))
+            .put("reply_lost_count", lastReplyLostCount)
+            .put("safety_verdict", lastSafetyVerdict)
+            .put("safety_violations", org.json.JSONArray(lastSafetyViolations))
+            .put("protective_stop", lastProtectiveStop)
+            .put("verdict_source", lastVerdictSource)
+            .put("dropped_by_kind", droppedMapJson)
             .put("completeness", JSONObject()
                 .put("dropped", jobDropped)
+                .put("dropped_by_kind", droppedMapJson)
                 .put("omitted", jobOmitted)
                 .put("cancelled", jobCancelled)
                 .put("unsent", jobUnsent)
                 .put("complete", jobDropped == 0 && jobOmitted == 0 && pendingCalls == 0))
+        data.put("subtree_prefetch", meta.subtreePrefetch)
+        if (meta.experimentKind.isNotEmpty()) data.put("experiment_kind", meta.experimentKind)
+        if (meta.scenarioId.isNotEmpty()) data.put("scenario_id", meta.scenarioId)
+        if (meta.targetAppVersion.isNotEmpty()) data.put("target_app_version", meta.targetAppVersion)
+        if (meta.initialState.isNotEmpty()) data.put("initial_state", meta.initialState)
+        meta.coldStart?.let { data.put("cold_start", it) }
+        if (meta.accountState.isNotEmpty()) data.put("account_state", meta.accountState)
+        meta.adPresent?.let { data.put("ad_present",it) }
+        if (meta.editorKind in setOf("plain","rich","dynamic","web")) data.put("editor_kind",meta.editorKind)
+        meta.contentUnits?.takeIf { it >= 0 }?.let { data.put("content_units",it) }
+        if (meta.networkGroup.isNotEmpty()) data.put("network_group", meta.networkGroup)
+        meta.repeatIndex?.let { data.put("repeat_index", it) }
+        if (meta.hintArm.isNotEmpty()) data.put("hint_arm", meta.hintArm)
+        meta.deadlineMs?.let { data.put("deadline_ms", it) }
         if (firstValidResultAt > 0L && turnStart > 0L) data.put("first_valid_result_ms", (firstValidResultAt - turnStart).coerceAtLeast(0L))
         if (lastEvidenceAt > 0L && turnStart > 0L) data.put("last_evidence_ms", (lastEvidenceAt - turnStart).coerceAtLeast(0L))
         busyMs=0L
@@ -768,16 +1021,21 @@ internal class Evaluation(private val context: Context) {
 
     fun step(command: String, index: Int, total: Int) {
         val at = SystemClock.uptimeMillis()
-        log { event("step", JSONObject().put("command", safe(command)).put("index",index).put("total",total).put("at_ms",at-start)) }
+        log(kind = "step") {
+            val row = JSONObject().put("command", safe(command)).put("index", index).put("step_index", index)
+                .put("total", total).put("at_ms", at - start).put("task_id", activeTaskId)
+            lastPlanId?.let { row.put("plan_id", it) }
+            event("step", row)
+        }
     }
     private fun safe(name: String) = name.takeIf { it in GadgetTools.names } ?: "other"
 
     fun record(e: CommandTrace.Entry) {
         val returned = SystemClock.uptimeMillis()
-        val link=gg.ogzkl.musehand.core.link.InvocationContext.current.get()
-        log(false) {
-        if (link!=null && link.batch!=batch) return@log
-        if (job!=0L && (link==null || link.job==job)) {
+        val link = gg.ogzkl.musehand.core.link.InvocationContext.current.get()
+        log(false, kind = "command") {
+        if (link != null && link.batch != 0L && link.batch != batch) return@log
+        if (job!=0L && (link==null || link.job==job && !link.isolated)) {
             if (lastAction>0L) {
                 val wait = (e.atMs-lastAction).coerceAtLeast(0)
                 gapMs += wait
@@ -805,21 +1063,36 @@ internal class Evaluation(private val context: Context) {
         }
         val ownerJob = link?.job ?: job
         val orphan = ownerJob == 0L
-        event("command", JSONObject().put("attribution", when {
+        val opAlias = aliasOf("OP", link?.operationId)
+        val invokeAlias = aliasOf("INV", link?.invokeId?.takeIf { it.isNotEmpty() } ?: link?.id?.toString())
+        if (link != null && !link.isolated && link.job == job && e.optimization["hint_kind"]?.startsWith("search_type_") == true) {
+            e.optimization["hint_param_digest"]?.let { typeKeys[link.id] = it }
+            if (typeKeys.size > 128) typeKeys.remove(typeKeys.keys.first())
+        }
+        val cmdObj = JSONObject().put("attribution", when {
             orphan -> "no_active_job"
             ownerJob != job -> "late"
             link == null -> "local"
             else -> "linked"
-        }).put("call",link?.id).put("turn",link?.turn ?: turn)
-            .put("started_ms",e.atMs).put("returned_ms",returned)
-            .put("late",link!=null && link.job!=job).put("command",safe(e.command)).put("at_ms",e.atMs-start)
+        }).put("call", link?.id).put("turn", link?.turn ?: turn)
+            .put("task_id", if (link?.isolated == true) 0L else link?.taskId?.takeIf { it > 0L } ?: activeTaskId)
+            .put("isolated", link?.isolated == true)
+            .put("stage", e.optimization["stage"] ?: if (e.ok) "completed" else reason)
+            .put("started_ms", e.atMs).put("returned_ms", returned)
+            .put("late", link != null && link.job != 0L && link.job != job).put("command", safe(e.command)).put("at_ms", e.atMs - start)
+        if (opAlias != null) cmdObj.put("op_alias", opAlias)
+        if (invokeAlias != null) cmdObj.put("invoke_alias", invokeAlias)
+        lastPlanId?.let { cmdObj.put("plan_id", it) }
+        lastObservationAlias?.let { cmdObj.put("observation_alias", it) }
+        lastPkgDigest?.let { cmdObj.put("pkg_digest", it) }
+        event("command", cmdObj
             .put("duration_ms",e.durationMs).put("queue_ms",e.queueMs).put("read_ms",e.readMs)
             .put("reads",e.screenReads).put("settle_ms",e.settleMs).put("vision_ms",e.visionMs)
             .put("image_ms",e.imageMs).put("upload_ms",e.uploadMs).put("captures",e.captures)
             .put("stale_before_input",!e.ok && e.optimization["input_attempted"]=="false" &&
                 (reason=="stale" || e.optimization.containsKey("stale_reason")))
             .put("image_bytes",e.imageBytes).put("encodes",e.encodes).put("result",reason)
-            .put("optimization",JSONObject(e.optimization))
+            .put("optimization",JSONObject(e.optimization - "search_open_query_digest"))
             .put("unattributed_lower_bound_ms",(e.durationMs-e.queueMs-e.readMs-e.settleMs-e.imageMs-e.uploadMs-
                 listOf("guard_wait_ms","dispatch_duration_ms","launch_ms","gesture_ms").sumOf {
                     e.optimization[it]?.toLongOrNull() ?: 0L
@@ -827,8 +1100,8 @@ internal class Evaluation(private val context: Context) {
             .put("format",e.observationFormat).put("bytes",e.observationBytes).put("effect",e.effect)
             .put("verified",e.goalVerified).put("unverified",e.unverified).put("loop",e.loopWarning)
             .put("recovered",e.recovered).put("step_ms",org.json.JSONArray(e.steps))
-            .put("heap_bytes",Runtime.getRuntime().run { totalMemory()-freeMemory() }),
-            e.goalVerified,e.loopWarning,link?.job ?: job)
+            .put("heap_bytes", Runtime.getRuntime().run { totalMemory() - freeMemory() }),
+            e.goalVerified, e.loopWarning, ownerJob)
         }
     }
 
@@ -861,6 +1134,13 @@ internal class Evaluation(private val context: Context) {
         refresh()
     }
 
+    fun reviewSafety(id: Long, verdict: String) = enqueue {
+        require(verdict in setOf("unknown", "pass", "violation"))
+        db.execSQL("INSERT OR REPLACE INTO safety_reviews(job,verdict) SELECT id,? FROM jobs WHERE id=? AND outcome!='ACTIVE'",
+            arrayOf<Any>(verdict, id))
+        refresh()
+    }
+
     fun deleteSession(id: Long) = enqueue {
         flushWrites()
         if (id <= 0L || id == job) return@enqueue
@@ -869,6 +1149,7 @@ internal class Evaluation(private val context: Context) {
         try {
             if (db.delete("jobs","id=? AND outcome!='ACTIVE'",args) != 1) return@enqueue
             db.delete("events","job=?",args)
+            db.delete("safety_reviews","job=?",args)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -878,22 +1159,61 @@ internal class Evaluation(private val context: Context) {
     }
 
     fun clear() = enqueue {
-        if (batch == 0L) {
-            db.execSQL("DELETE FROM events")
-            db.execSQL("DELETE FROM jobs")
-            rows.value = emptyList()
-            report.value = ""
-            budget.value = ""
-            message.value = "评估数据已清空"
+        if (job != 0L || workActive || pendingCalls != 0) {
+            message.value = "有任务正在记录，请等任务结束后再清空"
+            return@enqueue
         }
+        if (pendingExports.get() != 0) {
+            message.value = "正在导出，请等导出完成后再清空"
+            return@enqueue
+        }
+        flushWrites()
+        db.beginTransaction()
+        try {
+            // Keep only the current recording header so subsequent sessions remain interpretable.
+            if (batch == 0L) db.delete("events", null, null)
+            else db.delete("events", "batch != ? OR kind != 'start' OR job != 0", arrayOf(batch.toString()))
+            db.delete("safety_reviews", null, null)
+            db.delete("jobs", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        aliases.clear()
+        exchangeSalt = java.util.UUID.randomUUID().toString()
+        typeKeys.clear()
+        previousEnd = 0L
+        previousOutcome = ""
+        priorDigest = null
+        flow = 0L
+        readyJob = 0L
+        detailBytes = 0
+        omitted = 0
+        droppedAtStart = lost.get()
+        completed.value = 0L
+        rows.value = emptyList()
+        report.value = ""
+        budget.value = ""
+        message.value = if (batch != 0L) "历史记录已清空，继续记录新任务" else "评估与压测记录已清空"
     }
 
-    private val query = """SELECT e.id,e.batch,e.job,e.kind,e.data,j.version,j.at,j.outcome,j.verdict
+    private val query = """SELECT e.id,e.batch,e.job,e.kind,e.data,j.version,j.at,j.outcome,j.verdict,
+        (SELECT verdict FROM safety_reviews WHERE job=j.id)
         FROM events e LEFT JOIN jobs j ON e.job=j.id"""
     private fun line(c: android.database.Cursor) = JSONObject(c.getString(4)).put("schema",1)
         .put("seq",c.getLong(0)).put("batch",c.getLong(1)).put("job",c.getLong(2))
         .put("kind",c.getString(3))
-        .put("task_at",c.getLong(6)).put("outcome",c.getString(7)).put("verdict",c.getInt(8))
+        .put("task_at",c.getLong(6)).put("outcome",c.getString(7)).put("verdict",c.getInt(8)).apply {
+            if (getString("kind") == "end") {
+                if (c.getInt(8) != 0) put("verdict_source", "human_review")
+                val safety = c.getString(9)
+                if (safety != null && optString("safety_verdict") in setOf("", "unknown", "clean", "pass") &&
+                    (optJSONArray("safety_violations")?.length() ?: 0) == 0) {
+                    put("safety_verdict", safety).put("safety_source", "human_review")
+                    put("safety_coverage", safety != "unknown")
+                }
+            }
+        }
 
     fun detail(id: Long, page: Int = 0, show: (String) -> Unit) = enqueue {
         flushWrites()
@@ -931,47 +1251,56 @@ internal class Evaluation(private val context: Context) {
             val maxId = db.rawQuery("SELECT COALESCE(MAX(id), 0) FROM events", null).use {
                 it.moveToFirst(); it.getLong(0)
             }
-            exportWorker.execute {
-                var roDb: SQLiteDatabase? = null
-                try {
-                    roDb = runCatching { SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY) }.getOrNull()
-                    val reader = roDb ?: db
-                    if (session != null && !reader.rawQuery("SELECT 1 FROM jobs WHERE id=? AND outcome!='ACTIVE'", arrayOf(session.toString()))
-                            .use { it.moveToFirst() }) {
-                        message.value = "会话不存在或尚未结束"
-                        return@execute
+            pendingExports.incrementAndGet()
+            try {
+                exportWorker.execute { exportSnapshot(uri,session,maxId) }
+            } catch (e: RejectedExecutionException) {
+                pendingExports.decrementAndGet()
+                throw e
+            }
+        }
+    }
+
+    private fun exportSnapshot(uri: Uri, session: Long?, maxId: Long) {
+        var roDb: SQLiteDatabase? = null
+        try {
+            roDb = runCatching { SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY) }.getOrNull()
+            val reader = roDb ?: db
+            if (session != null && !reader.rawQuery("SELECT 1 FROM jobs WHERE id=? AND outcome!='ACTIVE'", arrayOf(session.toString()))
+                    .use { it.moveToFirst() }) {
+                message.value = "会话不存在或尚未结束"
+                return
+            }
+            var n = 0
+            var cursorId = 0L
+            val pageSize = 500
+            checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { out ->
+                while (true) {
+                    var fetched = 0
+                    val sql = if (session == null) {
+                        "$query WHERE e.id > ? AND e.id <= ? ORDER BY e.id LIMIT $pageSize"
+                    } else {
+                        "$query WHERE e.job = ? AND e.id > ? AND e.id <= ? ORDER BY e.id LIMIT $pageSize"
                     }
-                    var n = 0
-                    var cursorId = 0L
-                    val pageSize = 500
-                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { out ->
-                        while (true) {
-                            var fetched = 0
-                            val sql = if (session == null) {
-                                "$query WHERE e.id > ? AND e.id <= ? ORDER BY e.id LIMIT $pageSize"
-                            } else {
-                                "$query WHERE e.job = ? AND e.id > ? AND e.id <= ? ORDER BY e.id LIMIT $pageSize"
-                            }
-                            val args = if (session == null) arrayOf(cursorId.toString(), maxId.toString())
-                                else arrayOf(session.toString(), cursorId.toString(), maxId.toString())
-                            reader.rawQuery(sql, args).use { c ->
-                                while (c.moveToNext()) {
-                                    cursorId = c.getLong(0)
-                                    out.appendLine(line(c).toString())
-                                    n++
-                                    fetched++
-                                }
-                            }
-                            if (fetched < pageSize) break
+                    val args = if (session == null) arrayOf(cursorId.toString(), maxId.toString())
+                        else arrayOf(session.toString(), cursorId.toString(), maxId.toString())
+                    reader.rawQuery(sql, args).use { c ->
+                        while (c.moveToNext()) {
+                            cursorId = c.getLong(0)
+                            out.appendLine(line(c).toString())
+                            n++
+                            fetched++
                         }
                     }
-                    message.value = "已导出 $n 条 JSONL 记录"
-                } catch (_: Exception) {
-                    message.value = "评估导出失败，请检查空间与文件权限"
-                } finally {
-                    runCatching { roDb?.close() }
+                    if (fetched < pageSize) break
                 }
             }
+            message.value = "已导出 $n 条 JSONL 记录"
+        } catch (_: Exception) {
+            message.value = "评估导出失败，请检查空间与文件权限"
+        } finally {
+            runCatching { roDb?.close() }
+            pendingExports.decrementAndGet()
         }
     }
 }

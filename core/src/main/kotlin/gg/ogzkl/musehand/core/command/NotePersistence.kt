@@ -8,7 +8,7 @@ package gg.ogzkl.musehand.core.command
  * - Typing into an editor only produces [Stage.DRAFT_EDITED], never [Stage.PERSISTED].
  * - Supports single-line and short notes as well as multi-line notes.
  * - Requires post-edit persistence proof (exited editor + matching body & title in viewer/list,
- *   or newly added list entry with matching snippet/count) rather than title-only matching or
+ *   or newly added list entry with complete matching body) rather than title-only matching or
  *   editor-field visibility.
  */
 internal class NotePersistence {
@@ -22,8 +22,11 @@ internal class NotePersistence {
     private var pkg: String? = null
     private var titleFingerprint: String? = null
     private var bodyLines: List<String> = emptyList()
-    private var rawCompact: String = ""
     private var editedAt: Long = 0L
+    private var priorScope: Triple<String?,Int?,String?>? = null
+    private fun scope(s: ScreenSnapshot) = Triple(s.packageName,s.activeWindow,s.items.mapNotNull { it.listKey }.distinct().singleOrNull())
+    private fun editor(n: ScreenItem) = n.editable && (n.focused || !Regex("search|搜索", RegexOption.IGNORE_CASE)
+        .containsMatchIn(listOf(n.placeholder,n.resourceId,n.description,n.text.takeIf { n.hint }).joinToString(" ")))
     private var priorListSnapshot: Set<String> = emptySet()
     var stage: Stage = Stage.NONE
         private set
@@ -32,9 +35,8 @@ internal class NotePersistence {
         pkg = null
         titleFingerprint = null
         bodyLines = emptyList()
-        rawCompact = ""
         editedAt = 0L
-        priorListSnapshot = emptySet()
+        priorListSnapshot = emptySet(); priorScope = null
         stage = Stage.NONE
     }
 
@@ -50,37 +52,16 @@ internal class NotePersistence {
     /** Records an editor readback after typing: only advances to DRAFT_EDITED, never PERSISTED. */
     fun recordDraft(packageName: String?, text: String, nowMs: Long, isTitleField: Boolean = false) {
         if (packageName.isNullOrBlank() || text.isBlank()) return
-        val normalizedLines = text.take(32_000).lineSequence()
-            .map { normalize(it) }
-            .filter { it.isNotEmpty() }
-            .take(500)
-            .toList()
-        if (normalizedLines.isEmpty()) return
-        if (pkg != packageName) {
+        if (text.length > 32000) { reset(); return }
+        if (pkg != packageName || stage == Stage.PERSISTED) {
             titleFingerprint = null
             bodyLines = emptyList()
-            rawCompact = ""
         }
         pkg = packageName
         editedAt = nowMs
-        if (isTitleField || (normalizedLines.size == 1 && titleFingerprint == null && bodyLines.isEmpty())) {
-            if (isTitleField) {
-                titleFingerprint = normalizedLines.first()
-            } else {
-                // Single-line short note: treat as full body content (never ignored by >=2 lines rule).
-                bodyLines = normalizedLines
-                rawCompact = normalizedLines.first()
-            }
-        } else {
-            if (titleFingerprint == null && normalizedLines.size >= 2) {
-                titleFingerprint = normalizedLines.first()
-                bodyLines = normalizedLines.drop(1)
-            } else {
-                bodyLines = (bodyLines + normalizedLines).distinct().take(500)
-            }
-            rawCompact = normalizedLines.joinToString(" ").take(240)
-        }
-        if (stage == Stage.NONE) stage = Stage.DRAFT_EDITED
+        if (isTitleField) titleFingerprint = normalize(text)
+        else bodyLines = WriteProof.canonical(text).split('\n')
+        stage = Stage.DRAFT_EDITED
     }
 
     /** Records an explicit save/done/confirm button tap on a note screen. */
@@ -96,12 +77,14 @@ internal class NotePersistence {
     /** Captures pre-edit note list titles so we can distinguish a newly persisted note from an old same-title one. */
     fun observePreEditList(snap: ScreenSnapshot) {
         if (stage != Stage.NONE || !isNoteApp(snap.packageName)) return
-        if (snap.items.any { it.editable }) return
+        if (snap.keyboardVisible || snap.items.any(::editor) || snap.incomplete || snap.protectedContent ||
+            snap.items.any { it.password || it.textClipped } || scope(snap).third == null) return
+        priorScope = scope(snap)
         priorListSnapshot = snap.items
-            .filter { it.app == snap.packageName && it.text.isNotBlank() }
+            .filter { it.app == snap.packageName && !it.editable && it.text.isNotBlank() }
             .map { normalize(it.text) }
             .filter { it.length >= 2 }
-            .take(120)
+            .distinct()
             .toSet()
     }
 
@@ -111,7 +94,7 @@ internal class NotePersistence {
      * - Still inside an editable field or keyboard open -> stays DRAFT_EDITED / SUBMITTED (not persisted).
      * - Title-only match without body evidence when body was written -> NOT persisted!
      * - Non-editable detail view showing BOTH title (if set) AND all body lines (or full single-line body) -> PERSISTED.
-     * - Non-editable list view after leaving editor showing a newly appearing entry with body snippet -> PERSISTED.
+     * - Non-editable list view after leaving editor showing a newly appearing entry with complete body -> PERSISTED.
      */
     fun verifyScreen(snap: ScreenSnapshot, nowMs: Long, d: InputDiagnostics?): Stage {
         if (stage == Stage.NONE || pkg == null) return stage
@@ -119,40 +102,45 @@ internal class NotePersistence {
         if (snap.incomplete || snap.protectedContent || snap.items.any { it.password }) return stage
 
         val hasActiveEditor = snap.keyboardVisible || snap.items.any { it.app == pkg && it.editable && it.focused }
-        val hasAnyEditor = snap.items.any { it.app == pkg && it.editable }
+        val hasAnyEditor = snap.items.any { it.app == pkg && editor(it) }
         if (hasActiveEditor || hasAnyEditor) {
             d?.mark("note_stage", stage.wire)
             return stage
         }
 
-        val visibleTexts = snap.items
-            .filter { it.app == pkg && it.text.isNotBlank() }
-            .flatMap { it.text.take(32_000).lines() }
-            .map { normalize(it) }
-            .filter { it.isNotEmpty() }
-            .toList()
-        val joinedVisible = visibleTexts.joinToString("\n")
-        val titleOk = titleFingerprint == null || visibleTexts.any { it.contains(titleFingerprint!!) }
-        val bodyOk = when {
-            bodyLines.isEmpty() -> false
-            bodyLines.size == 1 -> visibleTexts.any { it.contains(bodyLines.first()) }
-            else -> bodyLines.all { line ->
-                visibleTexts.any { v -> v == line || v.contains(line) }
-            }
+        val expected = bodyLines.joinToString("\n")
+        val expectedDigest = if (expected.isNotEmpty()) WriteProof.digest(expected) else null
+        fun matchesBody(item: ScreenItem): Boolean {
+            if (expected.isEmpty()) return false
+            if (!item.textClipped) return WriteProof.matches(item.text, expected)
+            val digest = item.fullTextDigest ?: return false
+            val prefix = item.text.removeSuffix("…")
+            return digest == expectedDigest && prefix.isNotEmpty() && WriteProof.canonical(expected).startsWith(WriteProof.canonical(prefix))
         }
-
-        // Reject title-only match when body was written.
-        if (titleOk && bodyOk) {
-            val looksNewOrReopened = stage == Stage.SUBMITTED ||
-                visibleTexts.any { it !in priorListSnapshot && bodyLines.any { b -> it.contains(b.take(24)) } } ||
-                (bodyLines.size >= 1 && joinedVisible.length >= rawCompact.length)
-            if (looksNewOrReopened) {
-                stage = Stage.PERSISTED
-                d?.mark("note_stage", stage.wire)
-                d?.mark("note_content_reobserved", true)
-                return stage
-            }
+        val candidates = snap.items.filter { it.app == pkg && !it.editable && !it.password && !it.hint &&
+            (!it.textClipped || it.fullTextDigest != null) &&
+            (snap.activeWindow == null || it.windowId == snap.activeWindow) }
+        val titleOk = titleFingerprint == null || candidates.count { !it.textClipped && normalize(it.text) == titleFingerprint } == 1
+        val bodyOk = expected.isNotEmpty() && candidates.any(::matchesBody)
+        val rows = candidates.filter { it.row != null && it.listKey != null }.groupBy { Triple(it.windowId, it.listKey, it.row) }
+        val matchingRows = rows.values.filter { row ->
+            row.any(::matchesBody) &&
+                (titleFingerprint == null || row.any { !it.textClipped && normalize(it.text) == titleFingerprint })
         }
+        val fresh = priorScope == scope(snap) && priorListSnapshot.isNotEmpty() &&
+            normalize(expected) !in priorListSnapshot && titleFingerprint !in priorListSnapshot
+        val newRow = matchingRows.size == 1 && fresh && candidates.count(::matchesBody) == 1
+        val detail = stage == Stage.SUBMITTED && rows.isEmpty() && candidates.none { it.listKey != null || it.row != null } &&
+            candidates.map { it.windowId }.distinct().size == 1 && candidates.count(::matchesBody) == 1
+        if (titleOk && bodyOk && (newRow || detail)) {
+            if (d?.enabled("note_evidence") == false) { d.mark("note_shadow_match",true); return stage }
+            stage = Stage.PERSISTED
+            d?.mark("note_stage", stage.wire)
+            d?.mark("note_content_reobserved", true)
+            return stage
+        }
+        if (titleFingerprint != null && titleOk && fresh && d?.enabled("note_evidence") != false &&
+            rows.values.count { row -> row.any { normalize(it.text) == titleFingerprint } } == 1) d?.mark("note_candidate_visible", true)
 
         // Check if title matched alone without body: explicitly mark as unverified body!
         if (titleOk && !bodyOk && bodyLines.isNotEmpty()) {

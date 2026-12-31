@@ -27,10 +27,29 @@ data class Interaction(val text: String, val kind: String?, val options: List<St
     }
 }
 
+/** Internal only. Entity tokens are local opaque IDs, row tokens remain the protocol anchors. */
+data class CollectionEntity(val token: String, val row: String, val weak: Boolean = false)
+
+data class CollectionSlice(
+    val scope: String,
+    val entities: List<CollectionEntity>,
+    val fromStart: Boolean,
+    val continuous: Boolean,
+    val filterVerified: Boolean,
+    val resumedFrom: String? = null,
+    val nextAnchor: String? = null,
+)
+
 /** Count distinct list identities, never infer a saved note from scroll distance. */
 class CollectionProgress {
     private val keys = mutableSetOf<String>()
     private val candidates = mutableSetOf<String>()
+    private var ranked = false
+    private var verifiedScope: String? = null
+    private var nextAnchor: String? = null
+    private var lastRow: String? = null
+    private var verifiedStart = false
+    private val origins = mutableMapOf<String, String>()
     var target: Int? = null
         private set
     var hasCollectionIntent = false
@@ -50,9 +69,62 @@ class CollectionProgress {
         val number = match?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }?.toIntOrNull()
         val hasRangePrefix = match != null && RANGE_PREFIX.containsMatchIn(match.value)
         if (number != null && number in 1..500 && (explicitVerb || hasRangePrefix || number >= 2)) {
+            val fromTop = Regex("""(?:前|top)\s*\d""", RegexOption.IGNORE_CASE).containsMatchIn(stripped)
+            if (ranked != fromTop) resetCoverage()
+            ranked = fromTop
             target = number
             hasCollectionIntent = true
         }
+    }
+
+    private fun resetCoverage() {
+        verifiedScope = null
+        verifiedStart = false
+        keys.clear()
+        origins.clear()
+        nextAnchor = null
+        lastRow = null
+    }
+
+    /**
+     * Keep only the proven prefix of a ranking. A clean retry from the previous anchor
+     * can repair its missing tail. Never append an unconnected slice or a changed filter.
+     */
+    fun add(slice: CollectionSlice): Int {
+        attempted = true
+        if (!slice.filterVerified || !slice.continuous || slice.entities.isEmpty()) {
+            uncertain = true
+            return 0
+        }
+        if (slice.scope != verifiedScope || ranked && slice.fromStart) resetCoverage()
+        val connected = when {
+            slice.resumedFrom != null -> slice.resumedFrom == nextAnchor
+            !ranked -> true
+            slice.fromStart -> true
+            else -> verifiedStart && lastRow != null && slice.entities.first().row == lastRow
+        }
+        if (!connected) {
+            uncertain = true
+            return 0
+        }
+        val rows = slice.entities
+        val conflicts = rows.any { it.weak && origins[it.token]?.let { raw -> raw != it.row } == true }
+        if (conflicts) {
+            uncertain = true
+            return 0
+        }
+        verifiedScope = slice.scope
+        verifiedStart = verifiedStart || slice.fromStart
+        val before = count
+        for (entry in rows) {
+            if (keys.size == 500) break
+            if (entry.weak) origins[entry.token] = entry.row
+            keys.add(entry.token)
+        }
+        lastRow = rows.last().row
+        nextAnchor = slice.nextAnchor
+        uncertain = ranked && !verifiedStart
+        return count - before
     }
 
     fun add(scope: String, ids: List<String>, ambiguous: Boolean): Int {

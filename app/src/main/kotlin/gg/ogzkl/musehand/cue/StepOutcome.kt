@@ -52,7 +52,7 @@ internal class StepOutcome {
     }
 
     fun note(command: String, target: Int, step: gg.ogzkl.musehand.core.command.CommandTrace.Entry?) {
-        val businessTarget = step?.optimization?.get("business_target") ?: "$command|$target"
+        val businessTarget = step?.optimization?.get("pending_write_id") ?: step?.optimization?.get("business_target") ?: "$command|$target"
         val deliveryStage = step?.optimization?.get("delivery_stage") ?: if (step?.ok == true) "succeeded" else "executed_unknown"
         if (step == null || !step.ok) {
             val end = TaskEnd.failure(step?.optimization?.get("failure_code") ?: step?.code.orEmpty())
@@ -64,7 +64,7 @@ internal class StepOutcome {
             step.optimization["expect_matched"] == "true" ||
                 step.optimization["already_satisfied"] == "true" ||
                 (command == "phone.run" && step.goalVerified && step.optimization["plan_verified"] == "true") ||
-                (command == "phone.type" && step.optimization["committed"] == "true" && step.optimization["query_readback"] != "false")
+                (command == "phone.type" && step.optimization["committed"] == "true" && step.optimization["fill_verified"] != "false" && step.optimization["query_readback"] != "false")
         )
         if (stepVerified) {
             verifiedTargets.add(businessTarget)
@@ -94,6 +94,14 @@ internal class StepOutcome {
                 recovered = true
             }
         }
+    }
+
+    fun confirmWrite(token: String) {
+        val failure = pending[token] ?: return
+        if (failure.command != "phone.type" || failure.deliveryStage != "executed_unknown" || failure.end != TaskEnd.FAILED) return
+        pending.remove(token)
+        verifiedTargets.add(token)
+        recovered = true
     }
 
     fun resolve(ok: Boolean) = when {

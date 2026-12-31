@@ -224,7 +224,7 @@ internal class ScreenCommands(
             else -> !snap.incomplete && snap.items.isNotEmpty()
         })
         if (initial!=null && frames.valid(initial)) results.navigation.suggest(p,initial,snap,payload)
-        if (initial != null && frames.valid(initial, true) && !p.has("since_observation_id"))
+        if (initial != null && frames.valid(initial, true) && !p.has("since_observation_id") && "next_resource_id" !in payload)
             results.hints.attach(snap, payload, owner(), phone)
         return LinkResult.ok(JsonObject(payload))
     }
@@ -297,6 +297,7 @@ internal class ScreenCommands(
     private suspend fun shot(snap: ScreenSnapshot, quality: Double, budget: Int,
         meta: MutableMap<String, JsonElement>, vision: VisionRequest? = null, crop: String? = null,
         marks: List<ScreenItem> = emptyList(), implicitIcons: Boolean = false): Screenshot {
+        if (snap.protectedContent || snap.items.any { it.password }) return Screenshot.Unavailable("protected_or_changed")
         val initial = frames.state(snap) ?: return Screenshot.Unavailable("protected_or_changed")
         val at = clock.nowMs()
         val request = ShotRequest(quality, budget, vision, crop, marks, if (marks.isNotEmpty()) Point(snap.width, snap.height) else null) { frames.valid(initial) }

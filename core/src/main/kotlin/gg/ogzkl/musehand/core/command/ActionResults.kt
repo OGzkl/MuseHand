@@ -5,7 +5,6 @@ import gg.ogzkl.musehand.core.link.LinkResult
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-
 internal class ActionResults(
     private val phone: PhoneActions,
     private val clock: Clock,
@@ -14,7 +13,6 @@ internal class ActionResults(
     private val history: DeltaHistory? = null,
     private val onSettle: (Long) -> Unit = {},
 ) {
-    /** The screen as Muse may see it: nothing of an app the owner blocked. */
     suspend fun readable(): ScreenSnapshot? = phone.snapshot()?.let(::filtered)
     private fun filtered(value: ScreenSnapshot): ScreenSnapshot = owner().readable(value).let { snap ->
         if (snap.protectedContent || ScreenItems.protected(snap.items))
@@ -99,8 +97,8 @@ internal class ActionResults(
         skipSettle: Boolean = false,
         target: ScreenItem? = null,
         proof: ObservedSnapshot? = null, checks: List<String> = emptyList(),
-        deferPackage: String? = null,
-        onNavigation: ((ScreenSnapshot?) -> String?)? = null,
+        deferPackage: String? = null, onNavigation: ((ScreenSnapshot?) -> String?)? = null,
+        initialSnap: ScreenSnapshot? = null, initialEventAt: Long = 0L,
     ): JsonObject {
         val payload = LinkedHashMap(fields)
         val settleStart = clock.nowMs()
@@ -134,32 +132,30 @@ internal class ActionResults(
             snap = filtered(proof.snap)
             settled = true
             payload["stable_read_reused"] = JsonPrimitive(true)
+        } else if (error == null && fixedMs == null && initialSnap != null &&
+            initialSnap.packageName == phone.activePackage() && phone.lastEventMs() == initialEventAt &&
+            !initialSnap.incomplete && !initialSnap.protectedContent && !initialSnap.isLoading()
+        ) {
+            settled = true; snap = filtered(initialSnap)
+            payload["stable_read_reused"] = JsonPrimitive(true); phone.diagnostics?.mark("launch_sample_reused", true)
         } else if (skipSettle && error == null) {
-            settled = true
-            snap = proof?.takeIf { it.isReusable(phone,clock.nowMs()) }?.snap?.let(::filtered) ?: readable()
+            settled = true; snap = proof?.takeIf { it.isReusable(phone, clock.nowMs()) }?.snap?.let(::filtered) ?: readable()
         } else {
             var stable: ScreenSnapshot? = null
-            settled = if (fixedMs != null) {
-                clock.sleep(fixedMs)
-                clock.nowMs() - phone.lastEventMs() >= Settle.QUIET_MS
-            } else {
-                Settle.waitForQuiet(phone, clock, startMs, verified, before?.state?.structural,
-                    scroll = scrollDirection != null, launching = fields.containsKey("opened")) { stable = it }
-            }
+            settled = if (fixedMs != null) { clock.sleep(fixedMs); clock.nowMs() - phone.lastEventMs() >= Settle.QUIET_MS }
+            else Settle.waitForQuiet(phone, clock, startMs, verified, before?.state?.structural,
+                scroll = scrollDirection != null, launching = fields.containsKey("opened")) { stable = it }
             val readT0 = clock.nowMs()
-            snap = stable?.let(::filtered) ?: readable().also {
-                phone.diagnostics?.mark("result_read_ms", (clock.nowMs() - readT0).coerceAtLeast(0L))
-            }
+            snap = stable?.let(::filtered) ?: readable().also { phone.diagnostics?.mark("result_read_ms", (clock.nowMs() - readT0).coerceAtLeast(0L)) }
             if (stable != null) payload["stable_read_reused"] = JsonPrimitive(true)
         }
         // A quiet skeleton is not ready. Await a single change, within the original cap.
-        val splash = deferPackage != null && snap?.let { it.packageName == deferPackage && !it.protectedContent &&
-            !it.incomplete && it.items.none { n -> n.text.isNotBlank() || n.editable } } == true
+        val splash = phone.diagnostics?.enabled("content_wait") != false && (deferPackage != null || fields.containsKey("tapped_x")) && ContentReadiness.pending(snap, deferPackage != null)
         if (expect == null && fixedMs == null && error == null && (snap?.isLoading() == true || splash)) {
-            val left = Settle.CAP_MS - (clock.nowMs() - startMs)
+            val left = minOf(startMs + Settle.CAP_MS, phone.diagnostics?.responseDeadline ?: Long.MAX_VALUE) - clock.nowMs()
             val seen = phone.lastEventMs()
-            if (left > 0) phone.awaitChange(clock, seen, minOf(left, phone.speed.firstMs))
-            if (phone.lastEventMs() != seen) {
+            if (left > 0) phone.awaitChange(clock, seen, minOf(left, if (splash) ContentReadiness.budget(phone) else phone.speed.firstMs))
+            if (phone.lastEventMs() != seen || splash && left > 0 && (fields.containsKey("tapped_x") || snap?.items?.isNotEmpty() == true)) {
                 if (splash) phone.diagnostics?.mark("launch_refresh",true)
                 var finalProbe: ObservedSnapshot? = null
                 settled = Settle.waitForQuiet(phone, clock, startMs, verified = true, onObserved = { finalProbe = it })
@@ -198,14 +194,15 @@ internal class ActionResults(
             val rows = ScreenItems.collapseRows(snap?.items.orEmpty())
             ScreenItems.toJson(rows, height = snap?.height ?: 0.0, compact = true, pkg = snap?.packageName, collapsed = true, diagnostics = phone.diagnostics).also {
                 payload["texts"] = it
-                if (snap != null && (snap.incomplete || it.size < rows.size)) payload["truncated"] = JsonPrimitive(true)
+                if (snap != null && (snap.incomplete || it.size < rows.size || rows.any { row -> row.textClipped })) payload["truncated"] = JsonPrimitive(true)
             }
         } else null
         payload["settled"] = JsonPrimitive(settled)
         if (before != null && snap != null) payload["screen_changed"] = JsonPrimitive(TreeSignature.of(snap) != before.tree)
         if (snap?.keyboardVisible == true) payload["keyboard_visible"] = JsonPrimitive(true)
         val state = snap?.let { frames?.state(it) }
-        val loading = snap?.isLoading() == true
+        val loading = ContentReadiness.diagnose(snap, target, phone, deferPackage != null)
+        if (loading) { settled = false; payload["settled"] = JsonPrimitive(false); payload["page_state"] = JsonPrimitive("loading") }
         val boundary = scrollDirection != null && state != null && before?.state?.sameStructure(state) == true &&
             settled && !loading && phone.scrollEvidence()?.let {
                 it.time > startMs && it.window == state.window && it.pkg == state.pkg && it.maxY > 0 &&
@@ -216,9 +213,12 @@ internal class ActionResults(
                 payload["confirmed_pointer"]==JsonPrimitive(true),payload)
         PageIntentResolver.annotate(phone,snap,payload,settled)
         if (scrollDirection!=null) {
-            if (settled && !loading && snap!=null && !snap.incomplete && state!=null && before?.state?.pkg==state.pkg && before.state.window==state.window)
-                Movement.compare(before.anchors,Movement.anchors(snap),scrollDirection,phone.diagnostics)
+            val progress = settled && snap != null && state != null && before?.state?.pkg == state.pkg &&
+                before.state.window == state.window && Movement.advanced(before.anchors, snap, scrollDirection, startMs, phone)
+            phone.taskAdvice?.confirmPage(progress, phone.diagnostics)
             val evidence=phone.scrollEvidence()
+            if (evidence != null && state != null && evidence.time > startMs && evidence.pkg == state.pkg && evidence.window == state.window)
+                evidence.record(phone.diagnostics)
             val effect=when {
                 boundary -> "boundary"
                 !settled || snap==null || snap.incomplete || state==null -> "unknown"
@@ -226,11 +226,11 @@ internal class ActionResults(
                 before?.state?.sameStructure(state)==false -> "structure_changed"
                 else -> "no_change"
             }
-            phone.diagnostics?.mark("scroll_effect",effect)
+            phone.diagnostics?.mark("scroll_effect",effect); if (boundary) phone.taskAdvice?.recordSwipeStop("scroll_boundary", phone.diagnostics)
         }
         feedback.record(before?.state, state, payload, error != null, loading, boundary, phone::homePackages, expect?.pkg)
         val tapVia = (fields["via"] as? JsonPrimitive)?.content
-        val learnable = selection != "different" && target != null && !target.guardedClick && ScreenSafety.yellowAction(target) == null
+        val learnable = phone.diagnostics?.snapshot()?.get("expand_effect") != "folded" && selection != "different" && target != null && !target.guardedClick && ScreenSafety.yellowAction(target) == null
         if (error == null && tapVia != null && settled && !loading && before?.state != null && !feedback.wasSubmit() && learnable) {
             val eff = (payload["effect"] as? JsonPrimitive)?.content
             val report = when (eff) {

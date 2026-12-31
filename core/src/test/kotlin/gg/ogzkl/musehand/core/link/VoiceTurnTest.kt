@@ -203,4 +203,81 @@ class VoiceTurnTest {
         assertEquals(VoiceTurn.Outcome.Failed(VoiceTurn.Failure.SUBSCRIBE, 403), result.await())
         assertTrue(vm.requests.tryReceive().isFailure)
     }
+
+    @Test
+    fun plainChatEndsOnShortWindowWithoutExtension() = runTest {
+        val (vm, session) = connected()
+        val phases = mutableListOf<String>()
+        val result = async {
+            VoiceTurn(
+                session, {}, {}, nowMs = { testScheduler.currentTime },
+                subscriptionNeed = { SubscriptionNeed.NONE },
+                milestone = { phases += it },
+            ).runText(chat, "phone", "你好")
+        }
+        val sub = vm.requests.receive()
+        vm.sendFrame(MuseServiceFrame(sub.streamId, Payload.Response(MuseApplicationResponse(200))))
+        val req = vm.requests.receive()
+        vm.sendFrame(MuseServiceFrame(req.streamId, Payload.Response(MuseApplicationResponse(200, body = ack.encodeToByteArray(), endBody = true))))
+        val ans = row("""{"type":"event","session_id":"$chat","payload":{"event":"message.assistant","message_id":"a1","reply_to_message_id":"m1","display_text":"你好！"}}""")
+        vm.sendFrame(MuseServiceFrame(sub.streamId, Payload.Body(MuseBodyChunk(ans, false))))
+        assertEquals(VoiceTurn.Outcome.Replied(1), result.await())
+        assertTrue(testScheduler.currentTime in 1_200L..1_600L, "plain chat should settle at ~1.2s (${testScheduler.currentTime})")
+        assertTrue("subscription_extended" !in phases)
+    }
+
+    @Test
+    fun preToolWaitHoldsSubscriptionForDelayedToolWithoutPriorInvocation() = runTest {
+        val (vm, session) = connected()
+        val replies = mutableListOf<String>()
+        val phases = mutableListOf<String>()
+        var need = SubscriptionNeed.PRE_TOOL_WAIT
+        val result = async {
+            VoiceTurn(
+                session, {}, { replies += it }, nowMs = { testScheduler.currentTime },
+                subscriptionNeed = { need },
+                milestone = { phases += it },
+            ).runText(chat, "phone", "打开备忘录")
+        }
+        val sub = vm.requests.receive()
+        vm.sendFrame(MuseServiceFrame(sub.streamId, Payload.Response(MuseApplicationResponse(200))))
+        val req = vm.requests.receive()
+        vm.sendFrame(MuseServiceFrame(req.streamId, Payload.Response(MuseApplicationResponse(200, body = ack.encodeToByteArray(), endBody = true))))
+        val first = row("""{"type":"event","session_id":"$chat","payload":{"event":"message.assistant","message_id":"a1","reply_to_message_id":"m1","display_text":"好的，马上打开"}}""")
+        vm.sendFrame(MuseServiceFrame(sub.streamId, Payload.Body(MuseBodyChunk(first, false))))
+        kotlinx.coroutines.delay(4_000L)
+        assertTrue(result.isActive, "PRE_TOOL_WAIT must keep subscription open for 2-5s delayed tool")
+        assertTrue("subscription_extended" in phases)
+        session.invocations.begin()
+        session.invocations.end()
+        val second = row("""{"type":"event","session_id":"$chat","payload":{"event":"message.assistant","message_id":"a2","reply_to_message_id":"m1","display_text":"已打开备忘录"}}""")
+        vm.sendFrame(MuseServiceFrame(sub.streamId, Payload.Body(MuseBodyChunk(second, false))))
+        need = SubscriptionNeed.NONE
+        assertEquals(VoiceTurn.Outcome.Replied(2), result.await())
+        assertTrue("subscription_resumed" in phases)
+    }
+
+    @Test
+    fun activeWorkSurvivesPast60sReplyTimeoutAndEmitsCapAt120s() = runTest {
+        val (vm, session) = connected()
+        val phases = mutableListOf<String>()
+        val result = async {
+            VoiceTurn(
+                session, {}, {}, nowMs = { testScheduler.currentTime },
+                subscriptionNeed = { SubscriptionNeed.ACTIVE_WORK },
+                milestone = { phases += it },
+            ).runText(chat, "phone", "长耗时任务")
+        }
+        val sub = vm.requests.receive()
+        vm.sendFrame(MuseServiceFrame(sub.streamId, Payload.Response(MuseApplicationResponse(200))))
+        val req = vm.requests.receive()
+        vm.sendFrame(MuseServiceFrame(req.streamId, Payload.Response(MuseApplicationResponse(200, body = ack.encodeToByteArray(), endBody = true))))
+        session.invocations.begin()
+        kotlinx.coroutines.delay(75_000L)
+        assertTrue(result.isActive, "active tool invocation must NOT be cut off by 60s REPLY_TIMEOUT_MS")
+        assertEquals(VoiceTurn.Outcome.NoReply, result.await())
+        session.invocations.end()
+        assertTrue("subscription_cap_reached" in phases)
+        assertTrue(testScheduler.currentTime >= VoiceTurnSubscriptionPolicy.ACTIVE_WORK_HARD_CAP_MS)
+    }
 }

@@ -29,6 +29,9 @@ class ScreenTreeReader(
         if (yieldRead?.invoke() == true) throw InterruptedException("speculative tree superseded")
     }
     fun read(): ScreenSnapshot {
+        val experimental = Build.VERSION.SDK_INT >= 33 &&
+            (service.application as? gg.ogzkl.musehand.MuseHandApp)?.evaluation?.subtreeExperiment() == true
+        var rootMs = 0L
         val density = display.density().toDouble()
         val sizePx = display.sizePx()
         val widthDp = sizePx.x / density
@@ -68,7 +71,11 @@ class ScreenTreeReader(
             coveredRegion.op(region, Region.Op.UNION)
             val bounds = visibleArea.bounds
             checkBudget()
-            val root = window.root
+            val rootStart = android.os.SystemClock.uptimeMillis()
+            val root = if (experimental && Build.VERSION.SDK_INT >= 33)
+                runCatching { window.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_BREADTH_FIRST) }.getOrNull() ?: window.root
+            else window.root
+            rootMs += android.os.SystemClock.uptimeMillis() - rootStart
             if (root == null) { if (TreeContract.required(window)) incomplete = true
                 continue
             }
@@ -101,6 +108,8 @@ class ScreenTreeReader(
         }
         if (active != null) packages += active
         if (active == null || activeWindowId < 0) incomplete = true
+        diagnostics?.mark("tree_root_ms", rootMs)
+        diagnostics?.mark("tree_prefetch_breadth", experimental)
         diagnostics?.mark("tree_visited",visited)
         diagnostics?.mark("tree_pruned",pruned)
         if (systemBarsSkipped > 0) diagnostics?.mark("system_bars_skipped", systemBarsSkipped)
@@ -111,7 +120,7 @@ class ScreenTreeReader(
             width = widthDp,
             height = heightDp,
             items = ScreenItems.arrange(raw.filterNot { TreeContract.notification(it.app,active,it.windowId,activeWindowId,it.editable,it.text) },
-                widthDp, heightDp, full = true),
+                widthDp, heightDp, full = true, diagnostics = diagnostics),
             packageName = active,
             activeWindow = activeWindowId.takeIf { it >= 0 },
             keyboardVisible = keyboard,
@@ -179,7 +188,7 @@ class ScreenTreeReader(
             val role = node.className?.toString()?.substringAfterLast('.')?.take(64)
             var preClipped: Rect? = null
             if (!scope.largeVisualSurface && (role in VISUAL_SURFACE_ROLES ||
-                    (node.childCount == 0 && !node.isPassword && node.text.isNullOrBlank() &&
+                    (node.childCount == 0 && !node.privateData && node.text.isNullOrBlank() &&
                         node.contentDescription.isNullOrBlank())) && scope.screenAreaPx > 0) {
                 val clipped = Rect(box)
                 if (VisibleArea.clip(clipped, scope.area)) {
@@ -195,11 +204,12 @@ class ScreenTreeReader(
                 if (it.text.isNotBlank() && box.centerY() in scope.contentTopPx..scope.contentBottomPx) {
                     scope.contentTextCount++
                 }
-                out.add(it.copy(within = parentId, row = rowIndex, listKey = list,
+                out.add(it.copy(within = if (it.password) null else parentId, row = rowIndex, listKey = list,
                     listColumn = columnIndex ?: inheritedColumn,
                     dialogPart = TreeContract.dialog(rawResId)))
             }
         }
+        if (visible && !excluded && node.privateData) return
         val parentArea = scope.area
         val viewport = if (scrollable && !box.isEmpty) Region(parentArea).apply {
             op(box, Region.Op.INTERSECT)
@@ -224,7 +234,7 @@ class ScreenTreeReader(
     ): ScreenItem? {
         val window = scope.window
         if (bounds.isEmpty || preClipped == null && scope.area.quickReject(bounds)) return null
-        val password = node.isPassword
+        val password = node.privateData
         val showingHint = node.isShowingHintText
         val rawText = if (password) "" else node.text?.toString().orEmpty()
         val own = if (showingHint) "" else rawText
@@ -266,6 +276,7 @@ class ScreenTreeReader(
             row = row,
             column = column,
             ref = node,
+            nodeIdentity = if (!password && Build.VERSION.SDK_INT >= 33) node.uniqueId else null,
             app = scope.app,
             resourceId = if (password) null else resourceId,
         )

@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ObservationBudgetTest {
+    @Test fun invalidationHasNoSecondCostAndProbeExpires() {
+        var at = 1L
+        val b = ObservationBudget { at }
+        repeat(3) { b.recordPrepCost(10); b.recordInvalidation(0) }
+        assertTrue(b.metrics().netBenefitMs == -30L)
+        assertTrue(b.shouldThrottlePrefetch())
+        at += 30_001
+        assertFalse(b.shouldThrottlePrefetch())
+        b.recordPrepCost(2)
+        assertTrue(b.shouldThrottlePrefetch())
+    }
+
     @Test fun pressureAndRecovery() {
         val budget = ObservationBudget()
         budget.cost(100, 10, PageDynamics.SETTINGS)

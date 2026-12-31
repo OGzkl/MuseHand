@@ -92,7 +92,10 @@ class EvaluationDeviceTest {
         val latePair=history.filter { it.has("call") }.takeLast(2)
         assertTrue(latePair.all { it.getLong("job")==latePair.first().getLong("job") })
         assertNotEquals(history.last { it.optString("content")=="second" }.getLong("job"),latePair.last().getLong("job"))
-        assertTrue(latePair.all { "OBS_1" in it.toString() && uuid !in it.toString() })
+        // Invocation and observation aliases share a session counter.
+        val alias = latePair.last().getString("observation_alias")
+        assertTrue(alias.matches(Regex("OBS_[1-9][0-9]*")))
+        assertTrue(latePair.all { alias in it.toString() && uuid !in it.toString() })
         store.start()
         await { store.running.value }
         val solo = checkNotNull(store.invocation("phone.screen",obj("{}")))
@@ -111,6 +114,24 @@ class EvaluationDeviceTest {
         assertTrue(tools.all { it.getLong("job") > 0 })
         assertEquals(2, tools.map { it.getLong("job") }.distinct().size)
         assertEquals(tools[2].getLong("job"), tools[3].getLong("job"))
+        store.start()
+        await { store.running.value }
+        store.begin()
+        store.clear()
+        await { store.message.value.startsWith("有任务正在记录") }
+        store.finish("DONE")
+        store.clear()
+        await { store.message.value.startsWith("历史记录已清空") }
+        assertTrue(store.rows.value.isEmpty())
+        assertTrue(store.running.value)
+        assertTrue(f.length() > 0)
+        store.begin()
+        store.finish("DONE")
+        store.stop()
+        await { !store.running.value && store.rows.value.size == 1 }
+        store.export(Uri.fromFile(f))
+        await { store.message.value.startsWith("已导出") }
+        assertEquals(listOf("start","begin","end","stop"),f.readLines().map { JSONObject(it).getString("kind") })
         store.clear()
         await { store.rows.value.isEmpty() }
         f.delete()

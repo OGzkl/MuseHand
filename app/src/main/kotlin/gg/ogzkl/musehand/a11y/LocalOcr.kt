@@ -17,30 +17,39 @@ import kotlin.coroutines.resume
 internal object LocalOcr {
     private val permits = java.util.concurrent.Semaphore(2)
     private val handler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private var receipt: ((Boolean) -> Unit)? = null
+    private fun settle(consumed: Boolean) {
+        val notify = receipt
+        receipt = null
+        runCatching { notify?.invoke(consumed) }
+    }
     private var preloaded = false
     private var lastAttempt: Long? = null
     private var warm: TextRecognizer? = null
     private val close = Runnable { synchronized(this) {
+        settle(false)
         warm?.close()
         warm = null
     } }
     /** Immediately closes the warm ML Kit recognizer under OS memory trim to prevent LMKD kills of target apps. */
     fun trimMemory() = synchronized(this) {
         handler.removeCallbacks(close)
+        settle(false)
         warm?.close()
         warm = null
     }
 
     /** Initialize lazily in parallel with screenshot acquisition, without feeding dummy images. */
-    @Synchronized fun prepare() {
+    @Synchronized fun prepare(callback: ((Boolean) -> Unit)? = null): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (permits.availablePermits() == 0 || warm != null || lastAttempt?.let { now - it in 0..29999L } == true) return
+        if (permits.availablePermits() == 0 || warm != null || lastAttempt?.let { now - it in 0..29999L } == true) return false
         lastAttempt = now
-        runCatching { release(acquire()); preloaded = true }
+        return runCatching { release(acquire()); preloaded = true; receipt = callback }.isSuccess
     }
 
     @Synchronized private fun acquire(source: (String) -> Unit = {}): TextRecognizer {
         val cached = warm
+        settle(cached != null && preloaded)
         source(if (cached == null) "cold" else if (preloaded) "preloaded" else "recognizer")
         preloaded = false
         warm = null
@@ -48,6 +57,7 @@ internal object LocalOcr {
         return cached ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
     @Synchronized private fun release(client: TextRecognizer) {
+        settle(false)
         warm?.close()
         warm = client
         preloaded = false

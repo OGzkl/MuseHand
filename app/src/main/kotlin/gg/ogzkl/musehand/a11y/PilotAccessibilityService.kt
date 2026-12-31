@@ -45,7 +45,7 @@ class PilotAccessibilityService : AccessibilityService() {
             val node = event.source ?: return
             try {
                 if (node.liveRegion == android.view.View.ACCESSIBILITY_LIVE_REGION_NONE || node.isEditable ||
-                    node.isPassword || !node.isVisibleToUser || node.packageName?.toString() != pkg) return
+                    node.privateData || !node.isVisibleToUser || node.packageName?.toString() != pkg) return
                 node.text?.toString()
             } finally {
                 node.recycle()
@@ -240,7 +240,10 @@ class PilotAccessibilityService : AccessibilityService() {
         if (isSystemUi) systemUiEvents.incrementAndGet()
         if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && pkg != null) {
             lastScroll = gg.ogzkl.musehand.core.command.ScrollEvidence(pkg, event.windowId,
-                event.eventTime, event.scrollY, event.maxScrollY)
+                event.eventTime, event.scrollY, event.maxScrollY, event.scrollX, event.maxScrollX,
+                if (android.os.Build.VERSION.SDK_INT >= 28) event.scrollDeltaX else null,
+                if (android.os.Build.VERSION.SDK_INT >= 28) event.scrollDeltaY else null,
+                event.fromIndex, event.toIndex, event.itemCount)
         }
         if (type == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
             if (actionGuard.active) { /* owner interacting with the yellow-tier confirmation overlay */ }
@@ -276,7 +279,7 @@ class PilotAccessibilityService : AccessibilityService() {
                     val source=event.source ?: return@runCatching false
                     try {
                         val id=source.viewIdResourceName ?: return@runCatching false
-                        if(source.isClickable || source.isEditable || source.isPassword || source.isFocused ||
+                        if(source.isClickable || source.isEditable || source.privateData || source.isFocused ||
                             source.isCheckable || source.className!="android.widget.TextView") return@runCatching false
                         val box=android.graphics.Rect().also(source::getBoundsInScreen)
                         periodic.update("${event.windowId}:$id:$box",event.text[0].toString(),now)

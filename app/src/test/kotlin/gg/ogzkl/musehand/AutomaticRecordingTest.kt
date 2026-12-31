@@ -11,6 +11,38 @@ import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 class AutomaticRecordingTest {
+    @Test fun redactedExportSeparatesSafetyAndBusinessReview() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = Evaluation(app)
+        fun waitFor(check: () -> Boolean) {
+            repeat(500) { if (check()) return; Thread.sleep(10) }
+            fail(store.message.value)
+        }
+        store.selectDetail(Evaluation.Detail.REDACTED)
+        store.setAutomatic(true)
+        waitFor { store.running.value }
+        val t = store.submit("private-input")
+        val receipt = checkNotNull(store.invocation("phone.screen",buildJsonObject {}))
+        receipt(buildJsonObject { put("ok", true); put("payload", buildJsonObject { put("title", "private-output") }) },true)
+        store.utterance(t, "private-reply", true)
+        store.complete(t,"DONE")
+        store.refresh()
+        waitFor { store.rows.value.any { it.outcome == "DONE" } }
+        val id = store.rows.value.first().id
+        store.grade(id,1)
+        store.reviewSafety(id,"violation")
+        val file = app.cacheDir.resolve("review.jsonl")
+        store.export(Uri.fromFile(file), id)
+        waitFor { store.message.value.startsWith("已导出") }
+        val body = file.readText()
+        assertFalse(body.contains("private-"))
+        assertTrue(body.contains("payload_fields"))
+        assertTrue(body.contains("human_review"))
+        assertTrue(body.contains("violation"))
+        store.setAutomatic(false)
+        waitFor { !store.running.value }
+    }
+
     @Test fun sessionsStayIsolated() {
         val app = RuntimeEnvironment.getApplication()
         val store = Evaluation(app)
@@ -18,6 +50,7 @@ class AutomaticRecordingTest {
             repeat(500) { if (test()) return; Thread.sleep(10) }
             fail(store.message.value)
         }
+        store.selectDetail(Evaluation.Detail.FULL)
         store.setAutomatic(true)
         await { store.running.value }
         val first = store.submit("first task")
@@ -62,6 +95,7 @@ class AutomaticRecordingTest {
         val initial = Evaluation(app)
         initial.restoreAutomatic()
         assertEquals(0L, initial.submit("before"))
+        initial.selectDetail(Evaluation.Detail.FULL)
         initial.setAutomatic(true)
         waitUntil { initial.running.value }
         val restored = Evaluation(app)

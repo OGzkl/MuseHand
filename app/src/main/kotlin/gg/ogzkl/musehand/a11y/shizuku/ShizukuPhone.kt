@@ -36,7 +36,9 @@ class ShizukuPhone(
     private val appContext = context.applicationContext ?: context
     private val prefs get() = (appContext as MuseHandApp).prefs
     private val display = DisplayInfo(appContext)
-    @Volatile private var cachedRemote: Triple<Long, Long, ScreenSnapshot>? = null
+    @Volatile private var cachedRemote: RemoteSample? = null
+    private data class RemoteSample(val event:Long,val at:Long,val snap:ScreenSnapshot,val control:List<Long>)
+    private fun controlStamp() = listOf(fallback.inputEpoch(),fallback.touchEpoch(),fallback.rotation().toLong(),fallback.windowId().toLong())
 
     override val animationsDisabled: Boolean get() = ShizukuBridge.animationsZeroActive
 
@@ -58,12 +60,14 @@ class ShizukuPhone(
         }
         val nowMs = android.os.SystemClock.uptimeMillis()
         val ev = fallback.lastEventMs()
-        val reused = cachedRemote?.takeIf { (cEv, cAt, cSnap) ->
+        val stamp = controlStamp()
+        val reused = cachedRemote?.takeIf { (cEv, cAt, cSnap, control) ->
+            stamp == control && !fallback.diagnostics.wantsBody() && cSnap.items.isNotEmpty() &&
             cEv == ev && nowMs - cAt in 0L..120L &&
                 cSnap.packageName == fallback.activePackage() &&
                 (cSnap.activeWindow == null || cSnap.activeWindow == fallback.windowId()) &&
                 !cSnap.protectedContent && !cSnap.incomplete
-        }?.third
+        }?.snap
         if (reused != null) {
             fallback.diagnostics.mark("tree_remote_reused", true)
             return reused
@@ -86,7 +90,8 @@ class ShizukuPhone(
         }
         val doneMs = android.os.SystemClock.uptimeMillis()
         if (shizuku != null && !shizuku.protectedContent && !shizuku.incomplete && ev == fallback.lastEventMs()) {
-            cachedRemote = Triple(ev, doneMs, shizuku)
+            if (stamp == controlStamp() && !fallback.diagnostics.wantsBody() && shizuku.items.none { it.text.length > 200 || it.password })
+                cachedRemote = RemoteSample(ev, doneMs, shizuku, stamp)
         }
         fallback.diagnostics.outcome("tree", shizuku != null, doneMs)
         return when {
@@ -345,7 +350,7 @@ class ShizukuPhone(
         return ScreenSnapshot(
             width = widthDp,
             height = heightDp,
-            items = ScreenItems.arrange(raw.filterNot { TreeContract.notification(it.app,active,it.windowId,current,it.editable,it.text) }, widthDp, heightDp, full = true),
+            items = ScreenItems.arrange(raw.filterNot { TreeContract.notification(it.app,active,it.windowId,current,it.editable,it.text) }, widthDp, heightDp, full = true, diagnostics = fallback.diagnostics),
             packageName = active,
             activeWindow = current,
             keyboardVisible = keyboard,

@@ -20,6 +20,32 @@ import org.junit.Test
  * 2. [fairPerformanceComparison] uses identical timing boundaries and identical command steps across BASELINE and AUTO.
  */
 class AdaptiveDeviceTest {
+    @Test fun delayedEditorReadback() = runBlocking {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ui = inst.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        val ctx = inst.targetContext
+        ActivityScenario.launch(TestTargetActivity::class.java).use { scenario ->
+            lateinit var editor: EditText
+            scenario.onActivity { editor = EditText(it); it.setContentView(editor) }
+            var writes = 0
+            val phone = object : PhoneActions by fixturePhone(ctx,ui,ctx.packageName) {
+                override suspend fun imeCommit(field: TextField, text: String, replaceAll: Boolean): Boolean {
+                    writes++
+                    scenario.onActivity { editor.postDelayed({ editor.setText(text) }, 200) }
+                    return true
+                }
+                override suspend fun reread(field: TextField): TextField {
+                    var value = ""
+                    scenario.onActivity { value = editor.text.toString() }
+                    return field.copy(text = value)
+                }
+            }
+            val text = "甲".repeat(423) + "\n乙"
+            check(TextTyper(phone, AndroidClock).type(TextField("",0,0),text,listOf(TypeMethod.IME),false).committed)
+            check(writes == 1)
+        }
+    }
+
     @Test fun requestedSwipesAndPlan() = runBlocking {
         val inst=InstrumentationRegistry.getInstrumentation()
         val ui=inst.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
@@ -169,7 +195,7 @@ class AdaptiveDeviceTest {
                     val first = dispatcher.handle("phone.screen", buildJsonObject { put("include_image", false); put("upload", false) })
                     check(first["ok"] == JsonPrimitive(true))
                     if (watcher != null) {
-                        check(hits.get() == 1)
+                        check(hits.get() == 1) { "hits=" + hits.get() + " reason=" + phone.diagnostics?.snapshot()?.get("preview_skipped") }
                         events.value++
                         val blocked = dispatcher.handle("phone.tap", buildJsonObject { put("label", "Entry 2") })
                         check(blocked["ok"] == JsonPrimitive(false) && clicks.get() == trial && blocked.toString().contains("stale observation"))

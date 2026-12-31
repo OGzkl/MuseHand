@@ -80,7 +80,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
                 (info.rowIndex >= 0 && target.row != info.rowIndex) ||
                     (info.columnIndex >= 0 && target.column != info.columnIndex)
             } == true ||
-            node.isPassword || node.windowId != state.activeWindowId || node.windowId != target.windowId ||
+            node.privateData || node.windowId != state.activeWindowId || node.windowId != target.windowId ||
             node.packageName?.toString() != target.app || target.app != state.activePackage ||
             (target.resourceId != null && node.viewIdResourceName != target.resourceId)) return "identity_changed"
         val density = display.density()
@@ -141,7 +141,9 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     override suspend fun snapshot(): ScreenSnapshot? = withContext(Dispatchers.Default) {
         service?.let {
             diagnostics.mark("periodic_events_total",it.periodicEvents())
-            runCatching { ScreenTreeReader(it, display, diagnostics).read() }.getOrNull()
+            android.os.Trace.beginSection("MuseHand.tree")
+            try { runCatching { ScreenTreeReader(it, display, diagnostics).read() }.getOrNull() }
+            finally { android.os.Trace.endSection() }
         }
     }
 
@@ -152,7 +154,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
         val touch = touchEpoch()
         val state = service.freshWindowState()
         if (!node.refresh() || !node.isVisibleToUser || VisibleArea.offscreen(node) || !node.isEditable ||
-            !node.isEnabled || node.isPassword || node.isFocused || node.windowId != state.activeWindowId ||
+            !node.isEnabled || node.privateData || node.isFocused || node.windowId != state.activeWindowId ||
             item.windowId != node.windowId || item.app != state.activePackage || node.packageName?.toString() != item.app ||
             item.resourceId != node.viewIdResourceName || (!node.isShowingHintText && !node.text.isNullOrEmpty()) ||
             epoch != service.museHand.actionGate.generation || touch != touchEpoch() ||
@@ -193,6 +195,8 @@ class AccessibilityPhone(context: Context) : PhoneActions {
             val state = freshWindowStateForTap() ?: return reject("offline")
             diagnostics.mark("tap_window", state.activeWindowId)
             if (node == null) return reject("node_stale")
+            if (Build.VERSION.SDK_INT >= 33 && target.nodeIdentity != null && node.uniqueId != target.nodeIdentity)
+                return reject("identity_changed")
             verifyLiveNode(node, target, x, y, state)?.let { return reject(it) }
             diagnostics.mark("tap_revalidation_ms", (SystemClock.uptimeMillis() - revalStart).coerceAtLeast(0L))
             if (target.guardedClick) {
@@ -342,7 +346,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
     }
 
     override suspend fun focusedField(): TextField? = service?.let { TextEntry(it).focused() }
-    override suspend fun reread(field: TextField): TextField? = service?.let { TextEntry(it).reread(field) }
+    override suspend fun reread(field: TextField): TextField? = service?.let { TextEntry(it, diagnostics).reread(field) }
     override suspend fun setText(field: TextField, value: String, caret: Int) = service?.let { TextEntry(it, diagnostics).setText(field, value, caret) } == true
     override suspend fun paste(field: TextField, text: String, replaceAll: Boolean) = service?.let { TextEntry(it, diagnostics).paste(field, text, replaceAll) } == true
     override suspend fun imeCommit(field: TextField, text: String, replaceAll: Boolean) =

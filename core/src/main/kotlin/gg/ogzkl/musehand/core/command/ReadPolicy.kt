@@ -89,8 +89,10 @@ internal class ReadPolicy(private val device: PhoneActions, private val clock: C
                 device.diagnostics?.mark("ocr_next_ok", result["ok"] == JsonPrimitive(true) &&
                     body["effect"] != JsonPrimitive("no_observed_change") && body["expect_matched"] != JsonPrimitive(false))
             awaitingAction = false
-            val failure = if ((result["payload"] as? JsonObject)?.get("effect") == JsonPrimitive("no_observed_change")) "no_effect"
+            val regionStable = device.diagnostics?.snapshot()?.get("region_stable") == "true"
+            val rawFailure = if ((result["payload"] as? JsonObject)?.get("effect") == JsonPrimitive("no_observed_change")) "no_effect"
                 else failureCategory((result["error"] as? JsonPrimitive)?.content)
+            val failure = if (rawFailure == "stale" && regionStable) null else rawFailure
             if (current && window.first != null && window.second >= 0 && key != null &&
                 failure in setOf("target_missing", "tap_not_delivered", "focus_lost", "no_effect", "stale", "target_ambiguous")) {
                 misses = if (key == failureTarget && failure == lastFailure && failureWindow == window &&

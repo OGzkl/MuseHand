@@ -78,6 +78,8 @@ internal object PlanValidator {
         }
     }
 
+    fun annotate(plan: PilotPlan): List<StepConstraint> = annotatePlan(plan)
+
     private fun validateLabels(labels: List<String>, allowId: Boolean, stepNumber: Int) {
         if (labels.isEmpty()) throw IllegalArgumentException("step $stepNumber: missing label")
         if (labels.size > MAX_ALTERNATIVES) throw IllegalArgumentException("step $stepNumber: too many alternatives (max $MAX_ALTERNATIVES)")

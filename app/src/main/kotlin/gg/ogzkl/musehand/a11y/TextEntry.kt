@@ -30,27 +30,81 @@ class TextEntry(private val service: AccessibilityService,
         d.mark("dispatch_ms", android.os.SystemClock.uptimeMillis())
         return true
     }
-    private data class Session(val node: AccessibilityNodeInfo, val service: AccessibilityService, val epoch: Long)
+    private data class Session(val node: AccessibilityNodeInfo, val service: AccessibilityService, val epoch: Long,
+        val touch: Long, val area: android.graphics.Rect, val id: String?, val pkg: String?,
+        val generation: Long, val rotation: Int, val window: Int)
+    private val touch get() = (service as? PilotAccessibilityService)?.touchEpoch ?: -1L
+    private fun bounds(n: AccessibilityNodeInfo) = android.graphics.Rect().also(n::getBoundsInScreen)
     private val epoch get() = (service as? PilotAccessibilityService)?.inputEpoch ?: 0L
 
     internal fun current(field: TextField): AccessibilityNodeInfo? {
+        if (field.readOnlyRebound) return null
         val session = field.ref as? Session ?: return null
         val node = session.node
         if (session.service !== service || session.epoch != epoch || !node.refresh() ||
-            !node.isEditable || !node.isEnabled || !node.isFocused || node.isPassword != field.password ||
+            !node.isEditable || !node.isEnabled || !node.isFocused || node.privateData != field.password ||
             node.windowId != service.rootInActiveWindow?.windowId ||
             node != service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) || session.epoch != epoch) return null
         return node
     }
+    private fun enrichRichField(node: AccessibilityNodeInfo, raw: TextField, keepRef: Any?): TextField {
+        if (raw.password || raw.text.isNotEmpty() || node.childCount == 0) return raw.copy(ref = keepRef)
+        val enabled = diagnostics?.enabled("editor_rebind") != false
+        val shadow = diagnostics?.shadow("editor_rebind") == true
+        if (!enabled && !shadow) return raw.copy(ref = keepRef)
+        val body = paragraphs(node)
+        diagnostics?.mark("rich_read", if (body == null) "incomplete" else "ordered")
+        if (body == null) return raw.copy(ref = keepRef, incomplete = enabled)
+        return raw.copy(ref = keepRef, text = if (enabled) body else "", incomplete = false)
+    }
+
     fun focused(): TextField? {
         val node = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return null
-        return if (node.isEditable && node.isEnabled && node.windowId == service.rootInActiveWindow?.windowId)
-            field(node) else null
+        if (!node.isEditable || !node.isEnabled || node.windowId != service.rootInActiveWindow?.windowId) return null
+        val raw = field(node)
+        return enrichRichField(node, raw, raw.ref)
     }
 
     fun reread(field: TextField): TextField? {
-        val node = current(field) ?: return null
-        return field(node).copy(ref = field.ref)
+        val original = field.ref as? Session ?: return null
+        val live = current(field)
+        val node = live ?: rebind(original, field) ?: return null
+        val raw = field(node).copy(readOnlyRebound = live == null)
+        return enrichRichField(node, raw, field.ref)
+    }
+
+    // Never grant the replacement a write handle. The original Session remains invalid for current().
+    private fun rebind(old: Session, field: TextField): AccessibilityNodeInfo? {
+        val d = diagnostics ?: return null
+        if (field.password || old.service !== service || old.id.isNullOrBlank() || old.pkg.isNullOrBlank() ||
+            old.area.isEmpty || old.touch != touch || epoch != old.epoch || old.generation != service.museHand.actionGate.generation ||
+            old.rotation != service.resources.configuration.orientation || !d.enabled("editor_rebind") && !d.shadow("editor_rebind")) return null
+        val root = service.rootInActiveWindow ?: return null
+        if (root.windowId != old.window || root.packageName?.toString() != old.pkg) return null
+        val node = root.findAccessibilityNodeInfosByViewId(old.id).singleOrNull() ?: return null
+        if (!node.isEditable || !node.isEnabled || !node.isVisibleToUser || !node.isFocused || node.privateData ||
+            node.windowId != old.window || node.packageName?.toString() != old.pkg || bounds(node) != old.area ||
+            node.className?.toString() != field.className || node != service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ||
+            old.touch != touch || old.epoch != epoch || old.generation != service.museHand.actionGate.generation) return null
+        d.mark("editor_rebind_candidate",true)
+        return node.takeIf { d.enabled("editor_rebind") }
+    }
+
+    private fun paragraphs(node: AccessibilityNodeInfo): String? {
+        val info = node.collectionInfo ?: return null
+        if (node.isScrollable || info.columnCount != 1 || info.rowCount !in 1..128 || info.rowCount != node.childCount) return null
+        val rows = sortedMapOf<Int,String>()
+        val region = bounds(node)
+        for (i in 0 until info.rowCount) {
+            val n = node.getChild(i) ?: return null
+            val item = n.collectionItemInfo ?: return null
+            if (n.parent != node || n.windowId != node.windowId || n.packageName != node.packageName ||
+                !n.isVisibleToUser || !region.contains(bounds(n)) || n.privateData || n.isEditable || n.isClickable ||
+                n.isShowingHintText || n.childCount != 0 || item.rowSpan != 1 || item.columnIndex != 0 ||
+                item.rowIndex !in 0 until info.rowCount || item.rowIndex in rows) return null
+            rows[item.rowIndex] = n.text?.toString()?.takeIf { it.length <= 32000 && !it.endsWith("…") } ?: return null
+        }
+        return rows.values.joinToString("\n").takeIf { it.length <= 32000 }
     }
 
     fun setText(field: TextField, value: String, caret: Int): Boolean {
@@ -77,7 +131,7 @@ class TextEntry(private val service: AccessibilityService,
         if (!set) return false
         val pasted = current(field) != null && (!replaceAll || select(node, 0, field.text.length)) &&
             current(field) != null && sending("paste") && node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-        if (field.password || node.isPassword) withContext(Dispatchers.Main) { runCatching { clear(clipboard) } }
+        if (field.password || node.privateData) withContext(Dispatchers.Main) { runCatching { clear(clipboard) } }
         return pasted
     }
 
@@ -128,7 +182,7 @@ class TextEntry(private val service: AccessibilityService,
     }
 
     private fun field(node: AccessibilityNodeInfo): TextField {
-        val text = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
-        return TextField(text, node.textSelectionStart, node.textSelectionEnd, node.isPassword, Session(node, service, epoch), node.className?.toString())
+        val text = if (node.privateData || node.isShowingHintText) "" else node.text?.toString().orEmpty()
+        return TextField(text, node.textSelectionStart, node.textSelectionEnd, node.privateData, Session(node, service, epoch, touch, bounds(node), node.viewIdResourceName, node.packageName?.toString(), service.museHand.actionGate.generation, service.resources.configuration.orientation, node.windowId), node.className?.toString())
     }
 }

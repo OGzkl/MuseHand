@@ -71,7 +71,9 @@ fun HomeScreen(setup: SetupState, onDetails: () -> Unit, onSetup: () -> Unit, on
                 model.copy(phase = R.string.link_not_paired, primary = Primary.PAIR)
             else model
         }
-    val display = inputs.displayPhase(home.phase, device, complete || quiet)
+    val awaiting by app.status.awaitingNextTool.collectAsState()
+    val basePhase = if (awaiting && home.phase == R.string.talk_thinking) R.string.home_wait_next else home.phase
+    val display = inputs.displayPhase(basePhase, device, complete || quiet)
     var longWait by remember(display) { mutableStateOf(false) }
     LaunchedEffect(display) {
         if (display == R.string.talk_thinking || display == R.string.home_wait_next) {
@@ -99,8 +101,10 @@ fun HomeScreen(setup: SetupState, onDetails: () -> Unit, onSetup: () -> Unit, on
     val draft by app.status.draft.collectAsState()
     val textInFlight by app.status.textInFlight.collectAsState()
     LaunchedEffect(setup.paired) { if (!setup.paired) app.status.draft.value = "" }
-    val ready = running && setup.essentials && !policy.paused && !working &&
-        link == gg.ogzkl.musehand.AppStatus.Link.Ready && phase == gg.ogzkl.musehand.core.cue.TalkPhase.IDLE
+    val ready = gg.ogzkl.musehand.AppStatus.canSendNow(
+        running = running, essentials = setup.essentials, paused = policy.paused,
+        working = working, link = link, talk = phase, textInFlight = false,
+    )
     val press: () -> Unit = {
         when (home.primary) {
             Primary.TALK, Primary.SEND -> TalkTrigger.press(context)
@@ -168,10 +172,8 @@ internal fun MessageBar(value: String, enabled: Boolean, edit: (String) -> Unit,
         androidx.compose.material3.OutlinedTextField(
             value = value, onValueChange = edit, modifier = Modifier.weight(1f),
             placeholder = { Text(stringResource(R.string.text_hint), maxLines = 1) },
-            shape = RoundedCornerShape(26.dp), singleLine = true,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                imeAction = androidx.compose.ui.text.input.ImeAction.Send),
-            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { submit() }),
+            shape = RoundedCornerShape(26.dp),
+            minLines = 1, maxLines = 5,
         )
         val action = Modifier.widthIn(max = (LocalLayout.current.chatWidth * .36f).coerceAtLeast(48.dp))
         if (alternate != null) Key(stringResource(alternate), onAlternate, action, fill = Signal.hero)
@@ -260,6 +262,7 @@ internal fun HomePanel(home: HomeModel, banner: Finish?, dismiss: () -> Unit, de
                 val small = geometry.small.dp
                 val top = geometry.top.dp
                 val diameter = large - (large - small) * lift
+                val gap = (maxHeight - diameter).coerceAtLeast(0.dp) * 0.05f
                 val limit = maxWidth * layout.bubbleFraction
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Spacer(Modifier.height(top * (1f - lift) + minOf(top, 12.dp) * lift))
@@ -300,7 +303,11 @@ internal fun HomePanel(home: HomeModel, banner: Finish?, dismiss: () -> Unit, de
                             style = if (entered) MuseType.headline else MuseType.phase, textAlign = TextAlign.Center)
                     }
                     if (home.talking) Meter(home.look, ink)
-                    if (entered) ChatTimeline(messages, name, limit, Modifier.fillMaxWidth().weight(1f))
+                    if (entered) {
+                        // Keep the gap outside the scrolling viewport, including midway through history.
+                        ChatTimeline(messages, name, limit, Modifier.fillMaxWidth().weight(1f)
+                            .padding(top = minOf(gap, 16.dp), bottom = minOf(gap, 14.dp)))
+                    }
                 }
             }
             if (home.primary == Primary.STOP && composer == null) {

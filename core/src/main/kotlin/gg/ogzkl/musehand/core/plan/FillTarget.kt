@@ -19,6 +19,8 @@ internal suspend fun fillTarget(
     }
 
     check()
+    val touch = phone.touchEpoch()
+    val rotation = phone.rotation()
     val beforeFocus = phone.focusedField()
     val beforeEpoch = phone.inputEpoch()
     val start = clock.nowMs()
@@ -26,11 +28,35 @@ internal suspend fun fillTarget(
     val waitMs = if (beforeFocus == null) minOf(500L, remaining()) else minOf(phone.speed.quietMs, 250L, remaining())
     TargetResolver.awaitFocusArrival(phone, clock, beforeFocus, beforeEpoch, waitMs, pollMs)
     val field = typer.focused(minOf(TextTyper.FOCUS_WAIT_MS, remaining())) ?: throw PlanExecutor.Stop(Reason.INPUT_FAILED)
-    if (field.password || phone.activePackage() != shown.packageName || phone.windowId() != window) throw PlanExecutor.Stop(Reason.POLICY)
+    if (field.password || phone.activePackage() != shown.packageName || phone.windowId() != window ||
+        phone.touchEpoch() != touch || phone.rotation() != rotation
+    ) throw PlanExecutor.Stop(Reason.POLICY)
+    if ((target.editable || target.ref != null) && !phone.matchesFocus(target, field)) {
+        throw PlanExecutor.Stop(Reason.POLICY)
+    }
     check()
+    val writeStart = clock.nowMs()
+    val expected = TextInsert.apply(field, text, clear = false)
     val ok = typer.type(field, text, TypeMethod.chain(null, phone.readiness().imeAccess)!!, clear = false).committed
-    if (!ok) throw PlanExecutor.Stop(Reason.INPUT_FAILED)
-    Settle.waitForQuiet(phone, clock, start, verified = true)
+    if (!ok) {
+        phone.diagnostics?.mark("fill_verified", false)
+        phone.diagnostics?.mark("fill_readback_ms", (clock.nowMs() - writeStart).coerceAtLeast(0L))
+        throw PlanExecutor.Stop(Reason.INPUT_FAILED)
+    }
+    check()
+    if (phone.activePackage() != shown.packageName || phone.windowId() != window ||
+        phone.touchEpoch() != touch || phone.rotation() != rotation
+    ) throw PlanExecutor.Stop(Reason.POLICY)
+    val after = phone.focusedField() ?: phone.reread(field)
+    val readbackMs = (clock.nowMs() - writeStart).coerceAtLeast(0L)
+    val verified = after != null && !after.password &&
+        (field.ref == null || after.ref == field.ref) &&
+        (!(target.editable || target.ref != null) || phone.matchesFocus(target, after)) &&
+        SearchEditGuard.verifiedDelta(field, expected, text, after, clear = false)
+    phone.diagnostics?.mark("fill_verified", verified)
+    phone.diagnostics?.mark("fill_readback_ms", readbackMs)
+    if (!verified) throw PlanExecutor.Stop(Reason.INPUT_FAILED)
+    Settle.waitForQuiet(phone, clock, start, verified = true, maxWaitMs = remaining())
 }
 
 internal suspend fun scrollUntilTarget(
@@ -40,6 +66,7 @@ internal suspend fun scrollUntilTarget(
     maxScrolls: Int,
     check: () -> Unit,
     snapshot: suspend () -> ScreenSnapshot?,
+    remaining: () -> Long = { Settle.CAP_MS },
     scrollDown: suspend () -> Boolean,
 ) {
     val current = snapshot() ?: throw PlanExecutor.Stop(Reason.LABEL_NOT_FOUND)
@@ -50,7 +77,7 @@ internal suspend fun scrollUntilTarget(
         check()
         val start = clock.nowMs()
         if (!scrollDown()) throw PlanExecutor.Stop(Reason.LABEL_NOT_FOUND)
-        Settle.waitForQuiet(phone, clock, start, beforeStructural = lastSig)
+        Settle.waitForQuiet(phone, clock, start, beforeStructural = lastSig, maxWaitMs = remaining())
         val snap = snapshot() ?: throw PlanExecutor.Stop(Reason.LABEL_NOT_FOUND)
         if (TargetResolver.matchSelectors(snap, labels, phone.activePackage()).isNotEmpty()) return
         val sig = TreeSignature.structural(snap)
@@ -84,7 +111,7 @@ internal suspend fun verifyTargetWindow(
             phone.awaitChange(clock, seen, minOf(pollMs, left))
         }
         if (!matched) throw PlanExecutor.Stop(failure)
-        Settle.waitForQuiet(phone, clock, start, verified = true)
+        Settle.waitForQuiet(phone, clock, start, verified = true, maxWaitMs = remaining())
         check()
         if (phone.activePackage()?.let(matches) == true) return
         if (clock.nowMs() >= until) throw PlanExecutor.Stop(failure)

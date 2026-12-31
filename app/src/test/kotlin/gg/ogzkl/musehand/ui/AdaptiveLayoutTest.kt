@@ -70,6 +70,34 @@ class AdaptiveLayoutTest {
         }
     }
 
+    @Test fun scrollingHistoryKeepsSpaceAboveAndBelow() {
+        val height = mutableStateOf(760)
+        val draft = mutableStateOf("")
+        val lines = List(40) { gg.ogzkl.musehand.ChatLine("msg-$it", 0, true, "Message $it") }
+        compose.setContent {
+            Box(Modifier.size(360.dp, height.value.dp)) {
+                MuseHandTheme {
+                    HomePanel(HomeModel.of(ready), null, {}, {}, {}, history = lines, composer = {
+                        MessageBar(draft.value, true, { draft.value = it }, {}, null)
+                    })
+                }
+            }
+        }
+        val list = compose.onNode(hasScrollToIndexAction())
+        val field = compose.onNode(hasSetTextAction())
+        fun checkGaps(minimum: Float) {
+            val avatar = compose.onNodeWithTag("home-avatar").fetchSemanticsNode().boundsInRoot
+            val area = list.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val input = field.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(area.top - avatar.bottom >= minimum)
+            assertTrue(input.top - area.bottom >= minimum)
+        }
+        list.performScrollToIndex(18)
+        checkGaps(14f)
+        compose.runOnIdle { height.value = 400; draft.value = "One\nTwo\nThree" }
+        checkGaps(4f)
+    }
+
     @Test fun composerStaysUsableAfterKeyboardReducesHeight() {
         val height = mutableStateOf(560)
         val draft = mutableStateOf("")
@@ -92,7 +120,30 @@ class AdaptiveLayoutTest {
         assertEquals("Draft", sent)
     }
 
-    @Test fun busyComposerKeepsDraftAndBlocksImeUntilReady() {
+    @Test fun multilineComposerGrowsThenScrollsAndSendsAllLines() {
+        val draft = mutableStateOf("")
+        var sent = ""
+        compose.setContent {
+            Box(Modifier.size(320.dp, 480.dp)) {
+                MuseHandTheme {
+                    MessageBar(draft.value, true, { draft.value = it }, { sent = draft.value }, null)
+                }
+            }
+        }
+        val field = compose.onNode(hasSetTextAction())
+        fun height() = field.fetchSemanticsNode().boundsInRoot.height
+        val initial = height()
+        field.performTextInput("1\n2\n3\n4\n5")
+        val expanded = height()
+        assertTrue(expanded > initial)
+        field.performTextInput("\n6\n7")
+        assertEquals(expanded, height(), 1f)
+        compose.runOnIdle { assertEquals("", sent) }
+        compose.onNodeWithText("Send").assertIsDisplayed().performClick()
+        assertEquals("1\n2\n3\n4\n5\n6\n7", sent)
+    }
+
+    @Test fun busyComposerKeepsMultilineDraftUntilReady() {
         val draft = mutableStateOf("")
         val busy = mutableStateOf(true)
         var sent = ""
@@ -108,13 +159,13 @@ class AdaptiveLayoutTest {
             }
         }
         compose.onNode(hasSetTextAction()).performTextInput("Next")
-        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.onNode(hasSetTextAction()).performTextInput("\nLater")
         compose.runOnIdle { assertEquals("",sent) }
         compose.onNodeWithText("Cancel").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Next").assertIsDisplayed()
+        compose.onNodeWithText("Next\nLater").assertIsDisplayed()
         compose.runOnIdle { assertEquals("",sent) }
         compose.onNodeWithText("Send").performClick()
-        assertEquals("Next",sent)
+        assertEquals("Next\nLater",sent)
     }
 
     @Test fun narrowLargeTextStacksLanguages() {

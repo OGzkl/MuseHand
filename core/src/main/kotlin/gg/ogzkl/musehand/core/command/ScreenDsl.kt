@@ -19,10 +19,12 @@ internal object ScreenDsl {
         for (i in rows.indices.sortedBy {
             val v = rows[it]
             when {
-                v.focused || v.editable -> 0
-                !prefer.isNullOrBlank() && v.text.contains(prefer, true) -> 1
-                v.clickable -> 2
-                else -> 3
+                !prefer.isNullOrBlank() && v.text.contains(prefer, true) -> 0
+                v.focused || v.dialogPart != null -> 0
+                !v.editable && !v.password && !v.clickable && v.text.length > ScreenItems.MAX_CHARS -> 1
+                v.editable -> 2
+                v.clickable -> 3
+                else -> 4
             }
         }.take(limit.coerceIn(1, ScreenItems.MAX_ITEMS))) {
             val v = rows[i]
@@ -55,7 +57,7 @@ internal object ScreenDsl {
                 }
             }
             val line = buildString {
-                append("$ref $role ${quote(label)}")
+                append("$ref $role " + if (label.length > ScreenItems.MAX_CHARS && label == raw.text && !raw.editable && !raw.password) JsonPrimitive(Utf8Length.safeTake(label, 1500)).toString() else quote(label))
                 if (flags.isNotEmpty()) append(flags.joinToString(",", " [", "]"))
                 append(" (${raw.centerX.roundToInt()},${raw.centerY.roundToInt()})")
             }
@@ -79,7 +81,7 @@ internal object ScreenDsl {
             }
         })
         out["retained"] = JsonPrimitive(retained)
-        out["truncated"] = JsonPrimitive(s.incomplete || retained < rows.size)
+        out["truncated"] = JsonPrimitive(s.incomplete || retained < rows.size || s.items.any { it.textClipped })
         return refs
     }
 }

@@ -80,9 +80,10 @@ object TextInsert {
         exactWhole: Boolean,
     ): Boolean = when {
         after.password -> after.text.isEmpty() || after.text.length >= expected.value.length
+        (exactWhole || clear) && (typed.length > 200 || '\n' in typed) -> WriteProof.matches(after.text, expected.value)
         exactWhole || clear -> SearchEditGuard.matchesExpected(after.text, expected.value, allowSpaceNormalization = method != TypeMethod.SET_TEXT).first
-        method == TypeMethod.SET_TEXT -> after.text == expected.value
+        method == TypeMethod.SET_TEXT -> WriteProof.matches(after.text, expected.value)
         before != null -> SearchEditGuard.verifiedDelta(before, expected, typed, after, clear = false)
-        else -> after.text == expected.value || after.text.contains(typed)
+        else -> WriteProof.matches(after.text, expected.value)
     }
 }

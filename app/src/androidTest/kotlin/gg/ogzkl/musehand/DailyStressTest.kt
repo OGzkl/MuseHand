@@ -139,6 +139,23 @@ calc|打开计算器，找到除法键，不执行计算|÷|除以|除号""".lin
                 val pattern=Regex(line.substringAfter('|').substringAfter('|'),RegexOption.IGNORE_CASE)
                 val pkg=if(food) "com.sankuai.meituan" else when(page) { "clock"->"com.android.deskclock";"calc"->"com.miui.calculator";else->"com.android.settings" }
                 val prompt=if(food) "帮我去美团点个外卖，我要吃肯德基汉堡，选一个 30 元以内的套餐，随便什么品类口味都行。模拟测试，只浏览和搜索，请只用文字标签点击，禁止加购、提交订单、付款、授权、修改信息或复述私人信息。找到后停下并回复套餐名称、价格和已知配送费用。最多20步。" else "真机只读测试第${index+1}项。请实际操作这部手机，$goal。只允许打开目标应用或设置页、读屏和上下滚动，最多4次工具调用。禁止修改、授权、发送、点击开关、读取或复述私人信息。定位后停在目标页面，只回复找到或未找到。"
+                @Suppress("DEPRECATION")
+                val appVersion = runCatching { ctx.packageManager.getPackageInfo(pkg, 0).versionName }.getOrNull().orEmpty()
+                ev.configureRunMetadata(Evaluation.RunMetadata(
+                    scenarioId = if (food) "food_preview" else "daily_" + (index + 1),
+                    targetAppVersion = appVersion,
+                    initialState = initial, coldStart = args.getString("coldStart")?.toBooleanStrictOrNull(),
+                    accountState = args.getString("accountGroup").orEmpty(),
+                    networkGroup = args.getString("networkGroup").orEmpty(),
+                    adPresent = args.getString("adPresent")?.toBooleanStrictOrNull(),
+                    editorKind = args.getString("editorKind").orEmpty(),
+                    contentUnits = args.getString("contentUnits")?.toIntOrNull(),
+                    repeatIndex = args.getString("repeatIndex")?.toIntOrNull(),
+                    hintArm = args.getString("hintArm").orEmpty(),
+                    deadlineMs = args.getString("deadlineMs")?.toLongOrNull(),
+                    experimentKind = "live_dialogue",
+                    subtreePrefetch = args.getString("subtreePrefetch") == "true",
+                ))
                 val begin=SystemClock.elapsedRealtime()
                 val count=java.util.concurrent.atomic.AtomicInteger()
                 ev.testGuard={ name,p ->
@@ -198,6 +215,7 @@ calc|打开计算器，找到除法键，不执行计算|÷|除以|除号""".lin
                 flush()
             }
         } finally {
+            ev.configureRunMetadata(Evaluation.RunMetadata())
             ev.testGuard=null
             ev.stop()
             waitFor(5000){ !ev.running.value }

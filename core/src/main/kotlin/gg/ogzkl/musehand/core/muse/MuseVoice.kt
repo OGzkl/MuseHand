@@ -111,7 +111,14 @@ class MuseChatTurn {
     private var boundReply = false
     private val spoken = linkedSetOf<String>()
     private val early = ArrayDeque<MuseChatRow>()
-    private val pieces = HashMap<String, Piece>()
+    private val pieces = LinkedHashMap<String, Piece>()
+    private val ignoredMessages = LinkedHashSet<String>()
+    @Volatile var lastOwnDeltaSeq = 0
+        private set
+    val hasPendingDelta: Boolean get() {
+        val a = ack ?: return false
+        return pieces.values.any { it.replyTo.isEmpty() || it.replyTo == a.noteId || it.replyTo == a.parentId }
+    }
 
     /** The replies that finished before the acknowledgement came. */
     fun acknowledged(ack: MuseChatAck): List<String> {
@@ -132,7 +139,7 @@ class MuseChatTurn {
         val bound = ack.noteId.isNotBlank() && row.replyTo == ack.noteId
         when (row.event) {
             "turn_complete", "turn.complete" -> {
-                if (bound && boundReply && row.ready && row.turnComplete && pieces.isEmpty()) complete = true
+                if (bound && boundReply && row.ready && row.turnComplete && !hasPendingDelta) complete = true
                 return null
             }
             "message.user" -> {
@@ -143,29 +150,47 @@ class MuseChatTurn {
                 return null
             }
             "delta.message_start", "delta.text_append" -> {
-                if (ours(row.replyTo)) complete = false
+                if (row.messageId.isNotEmpty() && row.messageId in ignoredMessages) return null
+                val existing = pieces[row.messageId]
+                val effectiveReplyTo = row.replyTo.ifEmpty { existing?.replyTo ?: "" }
+                if (effectiveReplyTo.isNotEmpty() && !ours(effectiveReplyTo)) {
+                    pieces.remove(row.messageId)
+                    if (row.messageId.isNotEmpty()) {
+                        if (ignoredMessages.size >= 32) ignoredMessages.firstOrNull()?.let(ignoredMessages::remove)
+                        ignoredMessages += row.messageId
+                    }
+                    return null
+                }
+                if (effectiveReplyTo.isEmpty() && existing == null && pieces.size >= 8) {
+                    pieces.keys.firstOrNull()?.let(pieces::remove)
+                }
+                if (ours(effectiveReplyTo)) {
+                    complete = false
+                    lastOwnDeltaSeq++
+                }
                 val piece = pieces.getOrPut(row.messageId) { Piece() }
-                if (row.replyTo.isNotEmpty()) piece.replyTo = row.replyTo
+                if (effectiveReplyTo.isNotEmpty()) piece.replyTo = effectiveReplyTo
                 if (row.event == "delta.text_append") piece.text.append(row.text)
                 return null
             }
             "delta.message_done", "message.assistant" -> {
                 if (row.event == "message.assistant" && !row.ready) return null
-                val piece = pieces[row.messageId]
+                val wasIgnored = row.messageId.isNotEmpty() && ignoredMessages.remove(row.messageId)
+                val piece = pieces.remove(row.messageId)
+                if (wasIgnored) return null
                 val text = row.text.ifEmpty { piece?.text?.toString() ?: "" }
                 val replyTo = row.replyTo.ifEmpty { piece?.replyTo ?: "" }
                 if (!ours(replyTo)) return null
                 val exact = ack.noteId.isNotBlank() && replyTo == ack.noteId
                 if (row.messageId in spoken) {
-                    if (boundReply && exact && row.ready && row.turnComplete && pieces.isEmpty() &&
+                    if (boundReply && exact && row.ready && row.turnComplete && !hasPendingDelta &&
                         row.messageId.isNotBlank() && row.messageId == spoken.lastOrNull()) complete = true
                     return null
                 }
                 if (text.isEmpty()) return null
                 boundReply = exact
-                complete = exact && row.ready && row.turnComplete && pieces.keys.all { it == row.messageId }
+                complete = exact && row.ready && row.turnComplete && !hasPendingDelta
                 spoken += row.messageId
-                pieces.remove(row.messageId)
                 _replies += text
                 return text
             }

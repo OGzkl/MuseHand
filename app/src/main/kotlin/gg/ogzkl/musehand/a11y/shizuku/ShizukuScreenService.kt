@@ -3,6 +3,7 @@
 
 package gg.ogzkl.musehand.a11y.shizuku
 
+import gg.ogzkl.musehand.a11y.privateData
 import gg.ogzkl.musehand.a11y.TreeContract
 import android.annotation.SuppressLint
 import android.app.UiAutomation
@@ -564,7 +565,7 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         if (visible) {
             val role = node.className?.toString()?.substringAfterLast('.')?.take(64)
             if (!ctx.largeVisualSurface && (role in VISUAL_SURFACE_ROLES ||
-                    (node.childCount == 0 && !node.isPassword && node.text.isNullOrBlank() &&
+                    (node.childCount == 0 && !node.privateData && node.text.isNullOrBlank() &&
                         node.contentDescription.isNullOrBlank())) && ctx.screenAreaPx > 0) {
                 val clipped = Rect(box)
                 if (VisibleArea.clip(clipped, ctx.area)) {
@@ -577,6 +578,7 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
             }
             emitNode(node, ctx, box, role, resId, parentId, rowIndex, colIndex, list, scrollable, out)
         }
+        if (visible && node.privateData) return
         val parentArea = ctx.area
         val viewport = if (scrollable && !box.isEmpty) Region(parentArea).apply {
             op(box, Region.Op.INTERSECT)
@@ -602,7 +604,7 @@ class ShizukuScreenService : IShizukuScreenService.Stub() {
         out: JSONArray,
     ) {
         if (ctx.limit.reason != null || bounds.isEmpty || ctx.area.quickReject(bounds)) return
-        val password = node.isPassword
+        val password = node.privateData
         val showingHint = node.isShowingHintText
         val rawText = if (password) "" else node.text?.toString().orEmpty()
         val own = if (showingHint) "" else rawText

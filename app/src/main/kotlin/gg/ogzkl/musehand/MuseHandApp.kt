@@ -27,7 +27,7 @@ class MuseHandApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        android.util.Log.i("MuseLifecycle","process_start pid=${android.os.Process.myPid()}")
+        android.util.Log.i("MuseLifecycle", "process_start pid=${android.os.Process.myPid()}")
         Notifications.createChannels(this)
         val userManager = getSystemService(android.os.UserManager::class.java)
         if (userManager == null || userManager.isUserUnlocked) {
@@ -52,6 +52,9 @@ val Context.museHand: MuseHandApp get() = applicationContext as MuseHandApp
 /** What the screens and notifications show. */
 enum class DevicePhase { IDLE, READING, EXECUTING }
 
+/** Unified user-visible task lifecycle phase synchronized with subscription and device state (#27). */
+enum class TaskUiPhase { IDLE, WAITING_MUSE, EXECUTING, VERIFYING, WAITING_USER, SUBSCRIPTION_CAPPED, ENDED }
+
 class AppStatus {
     sealed class Link {
         data object Off : Link()
@@ -65,16 +68,32 @@ class AppStatus {
     val link = MutableStateFlow<Link>(Link.Off)
     val talk = MutableStateFlow(TalkPhase.IDLE)
     val draft = MutableStateFlow("")
+    val awaitingNextTool = MutableStateFlow(false)
     val quietTurn = MutableStateFlow(false)
     val turnComplete = MutableStateFlow(false)
     val textInFlight = MutableStateFlow(false)
     /** Muse is acting on the phone: from its first command of a job until the finished notice. */
     val working = MutableStateFlow(false)
     val devicePhase = MutableStateFlow(DevicePhase.IDLE)
+    val taskPhase = MutableStateFlow(TaskUiPhase.IDLE)
     /** A finished notice shown inside the app while it is in front, instead of a notification. */
     val banner = MutableStateFlow<Finish?>(null)
     val appInFront = MutableStateFlow(false)
     val trace = CommandTrace()
+
+    companion object {
+        /** Shared sendable predicate consumed by HomeScreen and MuseLinkService input_ready telemetry (#15). */
+        fun canSendNow(
+            running: Boolean,
+            essentials: Boolean,
+            paused: Boolean,
+            working: Boolean,
+            link: Link,
+            talk: TalkPhase,
+            textInFlight: Boolean,
+        ): Boolean = running && essentials && !paused && !working && !textInFlight &&
+            link == Link.Ready && talk == TalkPhase.IDLE
+    }
 }
 
 /** How Muse's work on the phone ended, as the in-app notice shows it. */

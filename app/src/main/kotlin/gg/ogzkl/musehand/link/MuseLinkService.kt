@@ -7,8 +7,10 @@ import android.Manifest
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -17,8 +19,10 @@ import android.os.Build
 import android.os.IBinder
 import gg.ogzkl.musehand.AppStatus
 import gg.ogzkl.musehand.BuildConfig
-import gg.ogzkl.musehand.a11y.DevicePerception
 import gg.ogzkl.musehand.a11y.AndroidClock
+import gg.ogzkl.musehand.a11y.DevicePerception
+import gg.ogzkl.musehand.a11y.shizuku.ShizukuBridge
+import gg.ogzkl.musehand.a11y.shizuku.ShizukuState
 import gg.ogzkl.musehand.core.command.OwnerPolicy
 import gg.ogzkl.musehand.core.command.PhoneDispatcher
 import gg.ogzkl.musehand.core.link.DefaultNetwork
@@ -26,8 +30,8 @@ import gg.ogzkl.musehand.core.link.GadgetConnection
 import gg.ogzkl.musehand.core.link.GadgetTools
 import gg.ogzkl.musehand.core.link.LinkState
 import gg.ogzkl.musehand.cue.Notifications
-import gg.ogzkl.musehand.cue.WorkNotifier
 import gg.ogzkl.musehand.cue.TaskEnd
+import gg.ogzkl.musehand.cue.WorkNotifier
 import gg.ogzkl.musehand.museHand
 import gg.ogzkl.musehand.talk.TalkController
 import kotlinx.coroutines.CoroutineScope
@@ -37,8 +41,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
-import gg.ogzkl.musehand.a11y.shizuku.ShizukuBridge
-import gg.ogzkl.musehand.a11y.shizuku.ShizukuState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -72,11 +74,27 @@ class MuseLinkService : Service() {
         }
     }
 
+    /** Revokes execution permit immediately on screen off / lock (#05). */
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    app.evaluation.lifecycle("screen_off_revoke_permit")
+                    dispatcher.onScreenLocked()
+                    work.stopped(TaskEnd.PAUSE)
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    dispatcher.onScreenUnlocked()
+                }
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        android.util.Log.i("MuseLifecycle","link_service_start")
+        android.util.Log.i("MuseLifecycle", "link_service_start")
         work = WorkNotifier(this)
         val perception = DevicePerception(this, app, scope, ::ownerPolicy)
         dispatcher = PhoneDispatcher(
@@ -92,7 +110,12 @@ class MuseLinkService : Service() {
             onHandoff = { work.stopped(TaskEnd.HANDOFF); app.prefs.setPaused(true) },
         )
         val launcherPrewarm = gg.ogzkl.musehand.a11y.AppLauncher(this)
-        talk = TalkController(this, scope, { connection?.session }, { connection?.record?.nodeId }, work::replied,
+        talk = TalkController(
+            context = this,
+            scope = scope,
+            session = { connection?.session },
+            nodeId = { connection?.record?.nodeId },
+            onReply = work::replied,
             invalidate = { dispatcher.requireResync(); dispatcher.stopAll() },
             onSteer = { app.evaluation.lifecycle("cancel_requested"); dispatcher.steer(); work.stopped(TaskEnd.STOP) },
             prepareListening = { perception.prepareListening(launcherPrewarm) },
@@ -100,13 +123,33 @@ class MuseLinkService : Service() {
                 scope.launch(Dispatchers.IO) { launcherPrewarm.warmApps() }
                 perception.prepareSending()
             },
-            onTaskChanged = { taskId -> dispatcher.onTaskChanged(taskId) })
+            onTaskChanged = { taskId -> dispatcher.onTaskChanged(taskId) },
+            pairingScope = { connection?.record?.let { "${it.nodeId}/${it.preferredVmId}" }.orEmpty() },
+        )
         work.onProgress = talk::onProgress
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(screenReceiver, screenFilter)
+        }
         scope.launch {
-            combine(app.status.working,app.status.talk,app.status.link,app.prefs.policy,
-                gg.ogzkl.musehand.a11y.PilotAccessibilityService.connected) { working,talkState,link,policy,access ->
-                !working && access && !policy.paused && talkState==gg.ogzkl.musehand.core.cue.TalkPhase.IDLE &&
-                    link==AppStatus.Link.Ready
+            combine(
+                combine(app.status.working, app.status.talk, app.status.link, app.status.textInFlight) { w, t, l, f ->
+                    arrayOf<Any>(w, t, l, f)
+                },
+                app.prefs.policy,
+                gg.ogzkl.musehand.a11y.PilotAccessibilityService.connected,
+            ) { st, policy, access ->
+                AppStatus.canSendNow(
+                    running = true, essentials = access, paused = policy.paused,
+                    working = st[0] as Boolean, link = st[2] as AppStatus.Link,
+                    talk = st[1] as gg.ogzkl.musehand.core.cue.TalkPhase, textInFlight = st[3] as Boolean,
+                )
             }.distinctUntilChanged().collect { if (it) app.evaluation.inputReady() }
         }
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
@@ -129,8 +172,13 @@ class MuseLinkService : Service() {
             val active = combine(executing, app.prefs.shizukuEnabled, ShizukuBridge.state, ShizukuBridge.taskConnection) { working, enabled, state, backend ->
                 working && enabled && state == ShizukuState.READY && backend != null
             }
-            combine(active, combine(app.prefs.taskNoAnimation,app.prefs.taskScale) { on,v -> if (on) v else null }, app.prefs.taskNoKeyboard,
-                gg.ogzkl.musehand.a11y.PilotAccessibilityService.connected, executing) { running, animations, keyboard, connected, working ->
+            combine(
+                active,
+                combine(app.prefs.taskNoAnimation, app.prefs.taskScale) { on, v -> if (on) v else null },
+                app.prefs.taskNoKeyboard,
+                gg.ogzkl.musehand.a11y.PilotAccessibilityService.connected,
+                executing,
+            ) { running, animations, keyboard, connected, working ->
                 animations?.takeIf { running } to (working && keyboard && connected)
             }.distinctUntilChanged().collect { (animations, keyboard) ->
                 kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
@@ -144,12 +192,13 @@ class MuseLinkService : Service() {
             var lastRecoverMs = 0L
             gg.ogzkl.musehand.a11y.PilotAccessibilityService.connected.collect { online ->
                 if (wasConnected && !online && app.prefs.shouldRun && !app.prefs.policy.value.paused &&
-                    !gg.ogzkl.musehand.a11y.PilotAccessibilityService.stoppedByPayment) {
+                    !gg.ogzkl.musehand.a11y.PilotAccessibilityService.stoppedByPayment
+                ) {
                     val now = android.os.SystemClock.uptimeMillis()
                     if (now - lastRecoverMs >= 30_000L) {
                         lastRecoverMs = now
                         val component = "$packageName/${gg.ogzkl.musehand.a11y.PilotAccessibilityService::class.java.name}"
-                        gg.ogzkl.musehand.a11y.shizuku.ShizukuBridge.recoverAccessibility(this@MuseLinkService, app.prefs, component)
+                        ShizukuBridge.recoverAccessibility(this@MuseLinkService, app.prefs, component)
                     }
                 }
                 wasConnected = online
@@ -223,11 +272,12 @@ class MuseLinkService : Service() {
     }
 
     override fun onDestroy() {
-        android.util.Log.i("MuseLifecycle","link_service_destroy")
+        android.util.Log.i("MuseLifecycle", "link_service_destroy")
         work.stopped(TaskEnd.INTERRUPTED)
         instance = null
         running.value = false
         micReady.value = false
+        runCatching { unregisterReceiver(screenReceiver) }
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network) }
         talk.shutdown()
         dispatcher.stopAll()
@@ -248,7 +298,6 @@ class MuseLinkService : Service() {
         }
     }
 
-    // Started only after startForeground: its notification would otherwise overwrite a newer one posted from here.
     private fun followStatusInNotification() {
         if (notificationJob != null) return
         notificationJob = scope.launch {
@@ -270,17 +319,23 @@ class MuseLinkService : Service() {
             val record = app.pairing.load()
             if (record == null) {
                 app.status.link.value = AppStatus.Link.NotPaired
-                // Still "paired" after a failed load means the Keystore had a transient error: try again shortly.
                 if (app.pairing.paired.value) delay(LOAD_RETRY_MS) else app.pairing.paired.first { it }
                 continue
             }
-            val bridge = MuseInvocationBridge(record, app.evaluation, dispatcher, app.journal)
+            val bridge = MuseInvocationBridge(
+                record = record,
+                evaluation = app.evaluation,
+                dispatcher = dispatcher,
+                journal = app.journal,
+                workNotifier = work,
+                connectionGeneration = { connection?.session?.connectionGeneration ?: 0L },
+            )
             val current = GadgetConnection(
                 record = record,
                 http = OkHttpMuseHttp(),
-                sockets = OkHttpSockets { kind,count,bytes,lag ->
-                    if (kind=="overflow") dispatcher.requireResync()
-                    app.evaluation.networkQueue(kind,count,bytes,lag)
+                sockets = OkHttpSockets { kind, count, bytes, lag ->
+                    if (kind == "overflow") dispatcher.requireResync()
+                    app.evaluation.networkQueue(kind, count, bytes, lag)
                 },
                 appVersion = BuildConfig.VERSION_NAME,
                 audit = bridge.audit,
@@ -297,7 +352,6 @@ class MuseLinkService : Service() {
                 work.stopped(TaskEnd.LOST)
                 dispatcher.museGone()
             }
-            // Muse forgot this gadget, or its tokens can no longer be refreshed: the owner has to pair again.
             app.pairing.clear()
             app.status.link.value = AppStatus.Link.PairAgain
             app.pairing.paired.first { it }
@@ -326,8 +380,8 @@ class MuseLinkService : Service() {
                 }
             }
         }
-        android.util.Log.i("MuseLifecycle","link_state=${state.javaClass.simpleName}")
-        app.evaluation.lifecycle(when(state) {
+        android.util.Log.i("MuseLifecycle", "link_state=${state.javaClass.simpleName}")
+        app.evaluation.lifecycle(when (state) {
             LinkState.Connected -> "connected"
             is LinkState.Retrying -> "retrying"
             else -> "connecting"
@@ -343,19 +397,19 @@ class MuseLinkService : Service() {
         }
     }
 
-    /**
-     * What Muse may do now. Without the owner's consent it may do nothing. A release build also treats MuseHand
-     * itself as blocked, so Muse cannot change these settings; debug builds keep their test screen in this package.
-     */
     internal fun cancelPendingTurn() {
-        if (!app.status.working.value && app.status.talk.value!=gg.ogzkl.musehand.core.cue.TalkPhase.IDLE)
+        if (!app.status.working.value && app.status.talk.value != gg.ogzkl.musehand.core.cue.TalkPhase.IDLE)
             talk.cancelCurrent()
     }
 
     private fun ownerPolicy(): OwnerPolicy {
         val policy = app.prefs.policy.value
         val own = if (BuildConfig.DEBUG) emptySet() else setOf(packageName)
-        return policy.copy(deferUpdates = app.prefs.deferUpdates.value && app.evaluation.testGuard==null, paused = policy.paused || !app.prefs.agreed.value, blockedPackages = policy.blockedPackages + own)
+        return policy.copy(
+            deferUpdates = app.prefs.deferUpdates.value && app.evaluation.testGuard == null,
+            paused = policy.paused || !app.prefs.agreed.value,
+            blockedPackages = policy.blockedPackages + own,
+        )
     }
 
     private suspend fun upload(jpeg: ByteArray): String? {
@@ -364,10 +418,6 @@ class MuseLinkService : Service() {
         return if (session.uploadFile(path, jpeg, path.substringAfterLast('/'), "image/jpeg")) path else null
     }
 
-    /**
-     * Foreground with the microphone only when started from something the owner can see (Android lets a service
-     * use the microphone only then); otherwise without it, and the next talk press goes through TalkActivity.
-     */
     private fun promote(withMic: Boolean): Boolean {
         val notification = Notifications.link(this, app.status.link.value, app.prefs.policy.value.paused, app.status.talk.value)
         val micAllowed = withMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -377,8 +427,10 @@ class MuseLinkService : Service() {
             } else {
                 val special = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 try {
-                    startForeground(Notifications.ID_LINK, notification,
-                        if (micAllowed) special or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else special)
+                    startForeground(
+                        Notifications.ID_LINK, notification,
+                        if (micAllowed) special or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else special,
+                    )
                 } catch (e: SecurityException) {
                     startForeground(Notifications.ID_LINK, notification, special)
                     return true
@@ -387,7 +439,6 @@ class MuseLinkService : Service() {
             if (micAllowed) micReady.value = true
             true
         } catch (e: IllegalStateException) {
-            // Android 12+ refuses a foreground start from the background (e.g. a sticky restart).
             false
         }
     }
@@ -404,12 +455,10 @@ class MuseLinkService : Service() {
         private const val LOAD_RETRY_MS = 5_000L
 
         val running = MutableStateFlow(false)
-        /** The service runs as a microphone foreground service, so a talk press can record straight away. */
         val micReady = MutableStateFlow(false)
         @Volatile var instance: MuseLinkService? = null
             private set
 
-        /** False when Android refuses a foreground start from the background (Android 12+). */
         fun start(context: Context, withMicrophone: Boolean, talk: Boolean = false): Boolean {
             val intent = Intent(context, MuseLinkService::class.java)
                 .setAction(if (talk) ACTION_TALK else ACTION_START)

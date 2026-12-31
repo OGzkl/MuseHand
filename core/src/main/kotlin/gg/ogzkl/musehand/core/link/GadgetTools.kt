@@ -32,7 +32,7 @@ object GadgetTools {
                 param("region", "string", "Normalized crop left,top,right,bottom.")
             })
         tool("phone.run",
-            "Batch known same-page fields or predictable transitions in ONE phone.run. For fixed, unique targets use {\"mode\":\"static\",\"steps\":[...]} as an encoded string. Verify actual results, not page titles. Use FILL per unique editor (note title, note body; max 2000 each, total 4000). Confirm save separately. Search: FILL search box + ENTER + SEE result. End with see. Reobserve unknowns. Preserve all requested swipes in order. Open + known checks: ONE phone.run, one see per label (labels are alternatives). Localized exact text. Answer from verified_checks or independent_checks; unknown means unconfirmed. Never replay completed_steps. Stop before uncertain, sensitive or irreversible actions. [{\"action\":\"open\",\"name\":\"Store\"},{\"action\":\"see\",\"label\":\"Home\"},{\"action\":\"see\",\"label\":\"Categories\"}]. Settings: ${DeviceGuide.example}.$RESULT", 120000,
+            "Multi-step fixed flows or result-verified searches in ONE phone.run (use phone.type instead for single fill/simple submit, phone.read_list for multi-page collection). For fixed, unique targets use {\"mode\":\"static\",\"steps\":[...]} as an encoded string. Verify actual results, not page titles. Use FILL per unique editor (note title, note body; max 2000 each, total 4000). Confirm save separately. Verified search: FILL search box + ENTER + SEE result. End with see. Reobserve unknowns. Preserve all requested swipes in order. Open + known checks: ONE phone.run, one see per label (labels are alternatives). Localized exact text. Answer from verified_checks or independent_checks; unknown means unconfirmed. Never replay completed_steps. Stop before uncertain, sensitive or irreversible actions. [{\"action\":\"open\",\"name\":\"Store\"},{\"action\":\"see\",\"label\":\"Home\"},{\"action\":\"see\",\"label\":\"Categories\"}]. Settings: ${DeviceGuide.example}.$RESULT", 120000,
             required = { param("plan", "string", "ADVPILOT 1 ... END or JSON-encoded array, max 16 including checks. See device.guide for recipes.") })
         tool("phone.screen",
             "For multi-page collection prefer phone.read_list using collection_hint when relevant. For multiple known checks use phone.run with separate see steps. Otherwise read screen dp size and accessibility texts (centre x,y and size w,h). If guide_only, only highlight and wait for the owner. Prefer format=dsl for short refs; request images only when visual layout is needed.", 30000,
@@ -71,7 +71,7 @@ object GadgetTools {
                 param("wait_s", "number", "Fixed delay in seconds (0.1-5); omit to auto-settle.")
             })
         tool("phone.type",
-            "Known query: ONE phone.type(label='search box',text,enter=true) can open a unique search bar and verify its editor. Otherwise type UTF-8 into focus or tap label/x,y first. Never resend committed text. For known checks use phone.run FILL → ENTER → SEE.$RESULT", 60000,
+            "Shortest single-step text input: use phone.type(enter=false) for fill-only or phone.type(label='search box',text,enter=true) for simple search submit without multi-step checks. Type UTF-8 into focus or tap label/x,y first. Never resend committed text. Use phone.run FILL → ENTER → SEE only when result verification or multi-step checks are needed.$RESULT", 60000,
             required = { param("text", "string", "Exact UTF-8 text to enter.") },
             optional = {
                 param("label", "string", "Tap this label before typing.")
@@ -86,7 +86,7 @@ object GadgetTools {
             })
         tool("phone.key", "Press a key or shortcut (enter, backspace, back, home, recents, notifications, ctrl+a, ctrl+v).$RESULT", 15000,
             required = { param("key", "string", "Key name or modifier combo.") })
-        tool("phone.swipe", "For collecting multiple pages prefer phone.read_list over repeated swipes when a reliable list exists. Preserve explicit swipes. Swipe by direction (down/up/left/right) or dp coordinates.$RESULT", 30000,
+        tool("phone.swipe", "Use phone.swipe for explicitly requested swipes (preserve exact count/order) or pages without a stable list container; never swipe when forbidden. Prefer phone.read_list for multi-page unique collection after filters are verified. Swipe by direction (down/up/left/right) or dp coordinates.$RESULT", 30000,
             optional = {
                 param("direction", "string", "List direction: down reveals later rows (finger up), up reveals earlier rows; left or right.")
                 param("from_x", "number", "Start x in dp.")
@@ -117,7 +117,7 @@ object GadgetTools {
                 param("visual_stable", "boolean", "Wait until screen pixels stabilize.")
                 param("timeout_ms", "integer", "Timeout in ms (${QueryLimits.waitMs}).")
             })
-        tool("phone.read_list", "Prefer this for rankings, top N, comparisons and multi-page collection after filters are verified. Start top N at the top. Use collection_hint.params if relevant: foreground package, max_items, max_scrolls. On partial results resume_after the visible anchor with same package, container and direction. Never replace explicitly requested swipes. Use visible rating order if unspecified, cite filters. Deduplicate item_key, verify count, report partial results. Use stop_text to find a row.", 30000,
+        tool("phone.read_list", "Multi-page/Top-N unique collection after filters are verified (never replace explicitly requested phone.swipe or violate no-swipe requests). Start top N at the top; check confirmed_unique, possible_duplicates, start_verified and partial. Use collection_hint.params if relevant: foreground package, max_items, max_scrolls. On partial results resume_after the visible anchor with same package, container and direction. Use visible rating order if unspecified, cite filters. Deduplicate item_key and entity coverage. Use stop_text to find a row.", 30000,
             optional = {
                 param("package", "string", "Foreground package for bounded collection. Omit for legacy Settings.")
                 param("container", "string", "Exact list path.")

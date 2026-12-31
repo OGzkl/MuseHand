@@ -5,27 +5,15 @@
 
 package gg.ogzkl.musehand.core.link
 
-import gg.ogzkl.musehand.core.muse.MuseControlDecoder
-import gg.ogzkl.musehand.core.muse.MuseControlFraming
-import gg.ogzkl.musehand.core.muse.MuseHeader
-import gg.ogzkl.musehand.core.muse.MuseNoiseException
-import gg.ogzkl.musehand.core.muse.MuseNoiseTransport
-import gg.ogzkl.musehand.core.muse.MuseNoiseXXInitiator
-import gg.ogzkl.musehand.core.muse.MuseResetCode
-import gg.ogzkl.musehand.core.muse.MuseServiceFrame
-import gg.ogzkl.musehand.core.muse.MuseServiceFrame.Payload
-import gg.ogzkl.musehand.core.muse.MuseServiceType
-import gg.ogzkl.musehand.core.muse.X25519KeySource
 import gg.ogzkl.musehand.core.muse.*
+import gg.ogzkl.musehand.core.muse.MuseServiceFrame.Payload
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -36,7 +24,7 @@ import kotlinx.serialization.json.buildJsonObject
 
 /**
  * One connection to the Muse VM as a gadget: Noise XX handshake, the `/api/gadget/control` stream,
- * `link.register`, then `link.invoke` → `link.result` until the link ends. Other streams on the same session
+ * `link.register`, then `link.invoke` -> `link.result` until the link ends. Other streams on the same session
  * (`/fs/upload`, the voice turn's `/chat/subscribe` and `/chat/stream`) go through [request] and [openStream].
  */
 class GadgetSession(
@@ -49,6 +37,8 @@ class GadgetSession(
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val handshakeTimeoutMs: Long = HANDSHAKE_TIMEOUT_MS,
     private val audit: InvocationAudit? = null,
+    private val onInvocationCreated: ((InvocationContext, String, JsonObject) -> Unit)? = null,
+    private val onInvocationSettled: ((InvocationContext, JsonObject, Boolean) -> Unit)? = null,
 ) {
     sealed class Outcome {
         data class Closed(val reason: String) : Outcome()
@@ -79,6 +69,7 @@ class GadgetSession(
             close()
         }
     }
+
     fun close() {
         isRegistered = false
         isClosed = true
@@ -153,6 +144,7 @@ class GadgetSession(
         val reply = request("POST", "/fs/upload", form.body, MuseServiceType.DAEMON, listOf(MuseHeader("content-type", form.contentType)))
         return reply != null && reply.status in 200..299
     }
+
     private suspend fun handshake(): Outcome? {
         val initiator = MuseNoiseXXInitiator(keys)
         return try {
@@ -178,10 +170,6 @@ class GadgetSession(
         }
     }
 
-    /**
-     * The status of a refused upgrade when sending found the socket closed before its first receive did: the
-     * refusal arrives with the close, a moment later. Without it a stale VM token would look like a dropped link.
-     */
     private suspend fun refusalStatus(): Int? = withTimeoutOrNull(REFUSAL_WAIT_MS) {
         try {
             socket.receive()
@@ -190,6 +178,7 @@ class GadgetSession(
             e.httpStatus
         }
     }
+
     private suspend fun register(): Outcome? {
         val t = transport ?: return Outcome.Closed("no transport")
         return try {
@@ -212,6 +201,7 @@ class GadgetSession(
             Outcome.Closed("register: ${e.message}")
         }
     }
+
     private suspend fun readLoop(invokes: CoroutineScope): Outcome {
         val t = transport ?: return Outcome.Closed("no transport")
         while (true) {
@@ -267,21 +257,38 @@ class GadgetSession(
         return null
     }
 
-    private val invocationScope = java.util.UUID.randomUUID().toString()
+    private val invocationScope = UUID.randomUUID().toString()
     internal val invocations = InvocationTracker()
-    val hasPendingInvocations get() = invocations.active.get() != 0
-    internal val activeInvocations get() = invocations.active; internal val invocationIdle get() = invocations.idle
+    val ledger = InvocationLedger()
+    val hasPendingInvocations: Boolean
+        get() = invocations.active.get() != 0 || ledger.hasPending(connectionGeneration)
+    internal val activeInvocations get() = invocations.active
+    internal val invocationIdle get() = invocations.idle
+
     private fun handleInvoke(message: JsonObject, invokes: CoroutineScope) {
         val invokeId = message.string("id")?.takeIf { it.isNotEmpty() } ?: return
         InvocationRunner.launch(
-            invokes, invocations, invokeId, message.string("command"),
-            message.obj("params") ?: JsonObject(emptyMap()),
-            invocationScope, connectionGeneration, guide, audit, onInvoke, ::sendResult,
+            invokes = invokes,
+            invocations = invocations,
+            invokeId = invokeId,
+            command = message.string("command"),
+            params = message.obj("params") ?: JsonObject(emptyMap()),
+            invocationScope = invocationScope,
+            connectionGeneration = connectionGeneration,
+            guide = guide,
+            audit = audit,
+            onInvoke = onInvoke,
+            sendResult = ::sendResult,
+            ledger = ledger,
+            onContextCreated = onInvocationCreated,
+            onSettled = onInvocationSettled,
         )
     }
+
     private suspend fun sendResult(invokeId: String, result: JsonObject, receipt: ((JsonObject, Boolean) -> Unit)?) {
         val message = LinkResult.fitted(invokeId, result)
         val ctx = receipt as? InvocationContext
+        InvocationRunner.recordTrimIfNeeded(ctx, invokeId, result, message)
         var sent = false
         val started = System.nanoTime()
         try {
@@ -295,15 +302,11 @@ class GadgetSession(
             // The socket is gone; the read loop ends the session.
         } finally {
             ctx?.sendMs = (System.nanoTime() - started) / 1_000_000
+            ctx?.replyQueued = sent
             runCatching { receipt?.invoke(message, sent) }
         }
     }
-    companion object {
-        /** Noise handshake timeout (matches the iPhone's 20 s). */
-        const val HANDSHAKE_TIMEOUT_MS = 20_000L
-        private const val REFUSAL_WAIT_MS = 2_000L
-        private val nextGeneration = java.util.concurrent.atomic.AtomicLong(0L)
-    }
+
     private suspend fun sendControl(message: JsonObject): Pair<Int, Long> {
         val t = transport ?: throw MuseNoiseException.Protocol("not connected")
         val framed = MuseControlFraming.encode(message)
@@ -315,5 +318,11 @@ class GadgetSession(
             t.encryptBodyChunk(controlStreamId, framed, MuseServiceType.GADGET).forEach { socket.send(it) }
         }
         return framed.size to queueMs
+    }
+
+    companion object {
+        const val HANDSHAKE_TIMEOUT_MS = 20_000L
+        private const val REFUSAL_WAIT_MS = 2_000L
+        private val nextGeneration = AtomicLong(0L)
     }
 }

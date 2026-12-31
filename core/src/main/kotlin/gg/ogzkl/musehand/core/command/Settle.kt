@@ -40,10 +40,12 @@ object Settle {
         }
 
     fun decision(actionMs: Long, latestMs: Long, nowMs: Long, verified: Boolean = false,
-                 speed: ActionSpeed = ActionSpeed.STABLE, animationsDisabled: Boolean = false): Decision {
+                 speed: ActionSpeed = ActionSpeed.STABLE, animationsDisabled: Boolean = false,
+                 capMs: Long = CAP_MS): Decision {
         val (firstMs, quietMs, _) = timings(speed, animationsDisabled)
+        val effectiveCap = capMs.coerceIn(0L, CAP_MS)
         val ready = if (verified || latestMs > actionMs) latestMs + quietMs else actionMs + firstMs
-        val deadline = actionMs + CAP_MS
+        val deadline = actionMs + effectiveCap
         if (ready <= nowMs && ready < deadline) return Decision.SETTLED
         return if (nowMs >= deadline) Decision.CAPPED else Decision.WAITING
     }
@@ -58,8 +60,11 @@ object Settle {
         onObserved: ((ObservedSnapshot) -> Unit)? = null,
         expectedNavigation: String? = null,
         scroll: Boolean = false, launching: Boolean = false,
+        maxWaitMs: Long = CAP_MS,
         onStable: ((ScreenSnapshot) -> Unit)? = null,
     ): Boolean {
+        val effectiveCap = maxWaitMs.coerceIn(0L, CAP_MS)
+        if (effectiveCap == 0L) return false
         val speed = phone.speed
         val noAnim = phone.animationsDisabled
         val (firstMs, quietMs, _) = timings(speed, noAnim)
@@ -97,7 +102,7 @@ object Settle {
         while (true) {
             val latest = phone.lastEventMs()
             val now = clock.nowMs()
-            when (decision(actionMs, latest, now, verified, speed, noAnim)) {
+            when (decision(actionMs, latest, now, verified, speed, noAnim, effectiveCap)) {
                 Decision.SETTLED -> {
                     val reusable = lastProbe?.takeIf { (onStable != null || onObserved != null) && canReuse(it, now) }
                     if (reusable != null) {
@@ -131,7 +136,7 @@ object Settle {
                         // is unchanged throughout, the app is ready and the ordinary timing check passes.
                         if (fastPath && probe!=null && snap!=null && !snap.isLoading() &&
                             latest==phone.lastEventMs() && probe.readMs>=quietMs && canReuse(probe,clock.nowMs()) &&
-                            decision(actionMs,latest,clock.nowMs(),verified,speed,noAnim)==Decision.SETTLED) {
+                            decision(actionMs,latest,clock.nowMs(),verified,speed,noAnim,effectiveCap)==Decision.SETTLED) {
                             emit(probe)
                             finishStats(true)
                             return true
@@ -181,7 +186,7 @@ object Settle {
                         }
                     }
                     val ready = if (verified || latest > actionMs) latest + quietMs else actionMs + firstMs
-                    val remaining = minOf(ready, actionMs + CAP_MS) - clock.nowMs()
+                    val remaining = minOf(ready, actionMs + effectiveCap) - clock.nowMs()
                     val probeIn = if (silent) (lastProbeMs?.plus(probeGap) ?: (actionMs + probeStart)) - now else 100L
                     if (remaining > 0) phone.awaitChange(clock, latest, minOf(remaining, probeIn).coerceIn(1L, 100L))
                 }

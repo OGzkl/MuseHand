@@ -63,8 +63,8 @@ internal class ActionFeedback {
             ("expect_matched" !in out && out["outcome"] == JsonPrimitive("verified")))
         val effect = when {
             failed -> "error"
-            verified -> "expect_matched"
             loading -> "pending"
+            verified -> "expect_matched"
             out["expect_matched"] == JsonPrimitive(false) -> "expect_unmet"
             committed -> "input_committed"
             boundary -> "boundary_confirmed"

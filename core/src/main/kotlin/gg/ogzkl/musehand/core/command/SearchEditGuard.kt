@@ -48,31 +48,7 @@ internal object SearchEditGuard {
      */
     fun verifiedDelta(before: TextField, expected: TextInsert.Edit, typed: String, after: TextField, clear: Boolean): Boolean {
         if (after.password) return after.text.isEmpty() || after.text.length >= expected.value.length
-        if (after.text == expected.value) return true
-        if (clear) return normalizeSpaces(after.text) == normalizeSpaces(expected.value)
-        // For non-clear IME/paste: require actual text change consistent with inserting `typed`.
-        val prev = before.text
-        val cur = after.text
-        if (cur == prev) return false
-        val selEnd = if (before.selectionEnd in 0..prev.length) before.selectionEnd else prev.length
-        val selStart = if (before.selectionStart in 0..selEnd) before.selectionStart else selEnd
-        val removedLen = selEnd - selStart
-        val expectedMinLen = (prev.length - removedLen + typed.length).coerceAtLeast(typed.length)
-        if (cur.length < expectedMinLen && normalizeSpaces(cur) != normalizeSpaces(expected.value)) return false
-        val prevCount = countOccurrences(prev, typed)
-        val curCount = countOccurrences(cur, typed)
-        return curCount > prevCount || (removedLen > 0 && cur.contains(typed) && cur != prev)
-    }
-
-    private fun countOccurrences(haystack: String, needle: String): Int {
-        if (needle.isEmpty()) return 0
-        var count = 0
-        var idx = 0
-        while (true) {
-            val found = haystack.indexOf(needle, idx)
-            if (found < 0) return count
-            count++
-            idx = found + needle.length
-        }
+        if (after.text == before.text && after.text != expected.value) return false
+        return WriteProof.matches(after.text, expected.value)
     }
 }

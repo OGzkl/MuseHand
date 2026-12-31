@@ -9,30 +9,32 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.Toast
 import gg.ogzkl.musehand.R
+import gg.ogzkl.musehand.TaskUiPhase
 import gg.ogzkl.musehand.core.cue.TalkPhase
 import gg.ogzkl.musehand.core.cue.TalkPress
+import gg.ogzkl.musehand.core.cue.TurnIdentity
 import gg.ogzkl.musehand.core.link.GadgetSession
+import gg.ogzkl.musehand.core.link.SubscriptionNeed
 import gg.ogzkl.musehand.core.link.VoiceTurn
+import gg.ogzkl.musehand.core.link.VoiceTurnSubscriptionPolicy
 import gg.ogzkl.musehand.cue.Tones
 import gg.ogzkl.musehand.museHand
-import gg.ogzkl.musehand.a11y.PilotAccessibilityService
-import android.os.SystemClock
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * A spoken turn with Muse, started by any talk trigger: listen, send the note over the gadget's own session, speak
- * the replies (DESIGN.md 8.3). A press while Muse answers starts a new turn; Muse's work on the phone goes on.
+ * the replies (DESIGN.md 8.3). Every turn freezes its own [TurnIdentity] (#01) and drives [SubscriptionNeed] (#27).
  */
 class TalkController(
     private val context: Context,
@@ -45,6 +47,7 @@ class TalkController(
     private val prepareListening: suspend () -> Unit = {},
     private val prepareSending: suspend () -> Unit = {},
     private val onTaskChanged: (Long) -> Unit = {},
+    private val pairingScope: () -> String = { "" },
 ) {
     private val status = context.museHand.status
     private val recorder = VoiceRecorder(context)
@@ -59,48 +62,94 @@ class TalkController(
     private val turns = AtomicInteger(0)
     private var turn: Job? = null
 
-    private fun pendingWork(id:Int):Boolean {
-        val app=context.museHand
-        return turns.get()==id && status.working.value && !app.prefs.policy.value.paused &&
-            !app.journal.awaiting() && app.journal.missing().isNotEmpty()
+    /** Maps live dialogue & device state into bounded subscription policy (#27). */
+    internal fun subscriptionNeed(id: Int, identity: TurnIdentity): SubscriptionNeed {
+        val app = context.museHand
+        if (turns.get() != id || app.prefs.policy.value.paused || app.journal.awaiting()) {
+            return SubscriptionNeed.NONE
+        }
+        if (identity.turnId != app.journal.currentTurnId) return SubscriptionNeed.NONE
+        val task = app.journal.stateMachine.snapshot()
+        if (task.turnId != identity.turnId || task.terminalReason != null) return SubscriptionNeed.NONE
+        return VoiceTurnSubscriptionPolicy.need(
+            task.activeTools, task.lastToolAtMs > 0L,
+            app.journal.hasPendingDeviceIntent(), app.journal.missing().isNotEmpty(),
+        )
     }
 
-    private fun milestone(id: Int, token: Long, phase: String) {
-        if (turns.get() != id) return
+    private fun pendingWork(id: Int, identity: TurnIdentity): Boolean =
+        subscriptionNeed(id, identity) != SubscriptionNeed.NONE
+
+    /** True when no further tool, pending write, or queued reply can produce missing evidence (#14, #16). */
+    internal fun hasNoFurtherEvidenceSource(id: Int, identity: TurnIdentity): Boolean {
         val app = context.museHand
-        if (phase == "subscription_extended") app.journal.listening=true
-        if (phase == "subscription_closed") app.journal.listening=false
+        if (turns.get() != id || identity != app.journal.currentIdentity) return true
+        if (app.journal.noteListReached) return true
+        val task = app.journal.stateMachine.snapshot()
+        return task.turnId == identity.turnId &&
+            task.activeTools == 0 &&
+            app.actionGate.waiting == 0 &&
+            app.journal.advice?.hasPendingWrites() != true &&
+            task.lastToolAtMs > 0L &&
+            task.lastReplyAtMs >= task.lastToolAtMs
+    }
+
+    private fun milestone(id: Int, identity: TurnIdentity, token: Long, phase: String, cappedFlag: AtomicBoolean) {
+        if (turns.get() != id || identity != context.museHand.journal.currentIdentity) return
+        val app = context.museHand
+        if (phase == "subscription_extended") {
+            app.journal.listening = true
+            app.status.awaitingNextTool.value = true
+            app.evaluation.milestone(token,"draft_editable")
+        }
+        if (phase in setOf("subscription_closed","subscription_resumed","subscription_start"))
+            app.status.awaitingNextTool.value = false
+        if (phase == "subscription_closed") app.journal.listening = false
         if (phase == "quiet_window") app.status.quietTurn.value = true
         if (phase == "bound_complete") app.status.turnComplete.value = true
+        if (phase == "subscription_cap_reached") {
+            cappedFlag.set(true)
+            app.status.taskPhase.value = TaskUiPhase.SUBSCRIPTION_CAPPED
+        }
         app.evaluation.milestone(token, phase)
     }
 
-    private fun receive(id: Int, token: Long, raw: String) {
-        if (turns.get() != id) return
+    private fun receive(id: Int, identity: TurnIdentity, token: Long, raw: String) {
+        if (turns.get() != id || identity != context.museHand.journal.currentIdentity) return
         val app = context.museHand
         if (!app.pairing.paired.value || !app.prefs.agreed.value) return
         val prompt = gg.ogzkl.musehand.core.muse.Interaction.parse(raw)
         val text = prompt.text.ifBlank { context.getString(R.string.widget_manual) }
-        app.journal.reply(prompt)
-        app.journal.stateMachine.onReply(app.journal.currentTaskId, SystemClock.uptimeMillis(), prompt.kind != null)
-        app.evaluation.utterance(token,text,true)
-        if (prompt.kind != null) app.evaluation.interaction(token,prompt)
+        app.journal.reply(prompt, identity.turnId)
+        app.journal.stateMachine.onReply(identity.taskId, SystemClock.uptimeMillis(), prompt.kind != null, identity.turnId)
+        app.evaluation.utterance(token, text, true)
+        if (prompt.kind != null) app.evaluation.interaction(token, prompt)
         app.chat.add(text)
         onReply(text)
-        narration.reply(id,text)
-        phase(id,TalkPhase.ANSWERING)
+        narration.reply(id, text)
+        phase(id, TalkPhase.ANSWERING)
     }
 
-    private fun finishDialogue(id: Int, token: Long, result: String) {
+    private fun finishDialogue(id: Int, identity: TurnIdentity, token: Long, result: String, subscriptionCapped: Boolean) {
         val app = context.museHand
-        val waiting = turns.get() == id && result == "DONE" && app.journal.closeDialogue()
+        if (turns.get() != id || identity != app.journal.currentIdentity) return
+        val waiting = result == "DONE" && app.journal.closeDialogue(identity.turnId)
         app.journal.stateMachine.onDialogueDone(
-            app.journal.currentTaskId,
+            id = identity.taskId,
             explicitComplete = status.turnComplete.value,
             quietTurn = status.quietTurn.value,
             waitingUser = waiting,
+            turnId = identity.turnId,
+            subscriptionCapped = subscriptionCapped,
         )
-        app.evaluation.complete(token,if (waiting) "WAITING_INPUT" else result)
+        if (waiting) {
+            status.taskPhase.value = TaskUiPhase.WAITING_USER
+        } else if (subscriptionCapped) {
+            status.taskPhase.value = TaskUiPhase.SUBSCRIPTION_CAPPED
+        } else if (!status.working.value && status.taskPhase.value == TaskUiPhase.WAITING_MUSE) {
+            status.taskPhase.value = TaskUiPhase.ENDED
+        }
+        app.evaluation.complete(token, if (waiting) "WAITING_INPUT" else result)
     }
 
     @Synchronized fun sendText(): Boolean {
@@ -111,34 +160,53 @@ class TalkController(
         val node = nodeId() ?: return false
         if (message.isEmpty() || !live.isRegistered || app.prefs.policy.value.paused ||
             !app.prefs.agreed.value || status.working.value || turn?.isActive == true ||
-            status.talk.value != TalkPhase.IDLE) return false
+            status.talk.value != TalkPhase.IDLE
+        ) return false
         val triggerUptime = SystemClock.uptimeMillis()
         val triggerElapsed = SystemClock.elapsedRealtime()
         val id = turns.incrementAndGet()
         status.textInFlight.value = true
         status.draft.compareAndSet(draft, "")
+        status.taskPhase.value = TaskUiPhase.WAITING_MUSE
         phase(id, TalkPhase.SENDING)
         scope.launch { runCatching { if (turns.get() == id && !app.prefs.policy.value.paused) prepareSending() } }
-        val continuing = app.journal.startDialogue()
-        if (!continuing) onTaskChanged(app.journal.currentTaskId)
-        app.journal.goals(message, continuing)
+        val identity = app.journal.startDialogue(pairingScope(), live.connectionGeneration)
+        if (!identity.continuing) onTaskChanged(identity.taskId)
+        app.journal.goals(message, identity.continuing)
         app.chat.add(message, mine = true)
         launchTurn(id) {
             var accepted = false
-            val evaluation = app.evaluation.submit(message, continuing, triggerUptime, triggerElapsed)
+            val evaluation = app.evaluation.submit(message, identity.continuing, triggerUptime, triggerElapsed, identity.taskId)
+            val capped = AtomicBoolean(false)
             var outcome = "FAILED"
             try {
                 val chat = app.prefs.voiceChat() ?: return@launchTurn tell(R.string.text_failed)
-                status.trace.tasks.submit(android.os.SystemClock.uptimeMillis(), id)
-                val result = awaitTurn { VoiceTurn(live, {}, reply@{ answer ->
-                    if (turns.get() != id) return@reply
-                    receive(id,evaluation,answer)
-                }, keepListening = { pendingWork(id) }, milestone = { milestone(id, evaluation, it) }, onAccepted = accepted@{
-                    if (turns.get() != id) return@accepted
-                    accepted = true
-                    phase(id, TalkPhase.THINKING)
-                }).runText(chat, node, message) }
-                outcome = if (result == null) "TIMEOUT" else if (result is VoiceTurn.Outcome.Replied) "DONE" else if (result is VoiceTurn.Outcome.NoReply) "NO_REPLY" else "FAILED"
+                status.trace.tasks.submit(SystemClock.uptimeMillis(), id)
+                val result = awaitTurn {
+                    VoiceTurn(
+                        session = live,
+                        onHeard = {},
+                        onReply = reply@{ answer ->
+                            if (turns.get() != id) return@reply
+                            receive(id, identity, evaluation, answer)
+                        },
+                        keepListening = { pendingWork(id, identity) },
+                        milestone = { milestone(id, identity, evaluation, it, capped) },
+                        onAccepted = accepted@{
+                            if (turns.get() != id) return@accepted
+                            accepted = true
+                            phase(id, TalkPhase.THINKING)
+                        },
+                        finalObservation = { hasNoFurtherEvidenceSource(id, identity) },
+                        subscriptionNeed = { subscriptionNeed(id, identity) },
+                    ).runText(chat, node, message)
+                }
+                outcome = when (result) {
+                    null -> "TIMEOUT"
+                    is VoiceTurn.Outcome.Replied -> "DONE"
+                    is VoiceTurn.Outcome.NoReply -> "NO_REPLY"
+                    else -> "FAILED"
+                }
                 if (result == null || result is VoiceTurn.Outcome.NoReply) timeout()
                 else if (result !is VoiceTurn.Outcome.Replied) tell(R.string.text_failed)
                 else narration.finish(id)
@@ -148,7 +216,7 @@ class TalkController(
             } catch (_: Exception) {
                 tell(R.string.text_failed)
             } finally {
-                finishDialogue(id,evaluation,outcome)
+                finishDialogue(id, identity, evaluation, outcome, capped.get())
                 if (!accepted && outcome != "INTERRUPTED" && app.pairing.paired.value && app.prefs.agreed.value) {
                     status.draft.compareAndSet("", draft)
                     if (outcome != "TIMEOUT") app.chat.add(context.getString(R.string.text_failed), notice = true)
@@ -162,7 +230,8 @@ class TalkController(
     @Synchronized internal fun correctByVoice(): Boolean {
         val app = context.museHand
         if (!status.working.value || !app.prefs.agreed.value || app.prefs.policy.value.paused ||
-            session()?.isRegistered != true || !recorder.permitted()) return false
+            session()?.isRegistered != true || !recorder.permitted()
+        ) return false
         startTurn(steering = true)
         return true
     }
@@ -185,7 +254,8 @@ class TalkController(
 
     private fun launchTurn(id: Int, block: suspend () -> Unit) {
         narration.start(id)
-        context.museHand.journal.listening=false
+        context.museHand.journal.listening = false
+        status.awaitingNextTool.value = false
         status.quietTurn.value = false
         status.turnComplete.value = false
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { block() }
@@ -195,8 +265,8 @@ class TalkController(
             synchronized(this) {
                 if (turn === job) {
                     if (it == null) narration.finish(id) else narration.discard(id)
-                    turns.compareAndSet(id,id+1)
-                    context.museHand.journal.listening=false
+                    turns.compareAndSet(id, id + 1)
+                    context.museHand.journal.listening = false
                     turn = null
                     status.talk.value = TalkPhase.IDLE
                     status.textInFlight.value = false
@@ -207,23 +277,25 @@ class TalkController(
     }
 
     @Synchronized fun cancelCurrent() {
-        if (turn?.isActive==true) invalidate()
+        if (turn?.isActive == true) invalidate()
         turns.incrementAndGet()
         turn?.cancel()
         narration.start(null)
     }
 
     // Keep the same receiver alive during active device work. Never submit the turn twice.
-    private suspend fun <T> awaitTurn(block:suspend ()->T):T? = coroutineScope {
-        val pending=async { block() }
+    private suspend fun <T> awaitTurn(block: suspend () -> T): T? = coroutineScope {
+        val pending = async { block() }
         try {
-            val result=withTimeoutOrNull(TURN_LIMIT_MS) { pending.await() }
-            if(result!=null || !status.working.value) result
+            val result = withTimeoutOrNull(TURN_LIMIT_MS) { pending.await() }
+            if (result != null || !status.working.value) result
             else {
                 context.museHand.evaluation.lifecycle("active_turn_grace")
                 withTimeoutOrNull(60_000L) { pending.await() }
             }
-        } finally { pending.cancel() }
+        } finally {
+            pending.cancel()
+        }
     }
 
     private fun timeout() {
@@ -265,10 +337,10 @@ class TalkController(
         audio.requestAudioFocus(listenFocus)
         if (speechMode.value != SpeechMode.SILENT) Tones.listen()
         phase(id, TalkPhase.LISTENING)
-        val listenStart=SystemClock.uptimeMillis()
+        val listenStart = SystemClock.uptimeMillis()
         val warmChat = app.prefs.voiceChat()
         val preopened = java.util.concurrent.atomic.AtomicReference<VoiceTurn.Preopened?>(null)
-        val warm=scope.launch {
+        val warm = scope.launch {
             runCatching { if (valid()) prepareListening() }
             runCatching {
                 val s = session()
@@ -281,10 +353,12 @@ class TalkController(
                 }
             }
         }
-        var preheat:kotlinx.coroutines.Job?=null
+        var preheat: Job? = null
         val note = try {
             recorder.record {
-                if (app.evaluation.capabilityEnabled("tail_preheat")) preheat=scope.launch { runCatching { if (valid()) prepareSending() } }
+                if (app.evaluation.capabilityEnabled("tail_preheat")) {
+                    preheat = scope.launch { runCatching { if (valid()) prepareSending() } }
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             warm.cancel()
@@ -297,14 +371,17 @@ class TalkController(
             preopened.getAndSet(null)?.close("no mic")
             return tell(R.string.talk_no_mic)
         }
-        val listenEnd=SystemClock.uptimeMillis()
+        val listenEnd = SystemClock.uptimeMillis()
         audio.abandonAudioFocusRequest(listenFocus)
         if (!note.heardSpeech) {
             preopened.getAndSet(null)?.close("nothing heard")
             return tell(R.string.talk_nothing_heard)
         }
         phase(id, TalkPhase.SENDING)
-        if (preheat?.isActive!=true && preheat?.isCompleted!=true) scope.launch { runCatching { if (valid()) prepareSending() } }
+        status.taskPhase.value = TaskUiPhase.WAITING_MUSE
+        if (preheat?.isActive != true && preheat?.isCompleted != true) {
+            scope.launch { runCatching { if (valid()) prepareSending() } }
+        }
         val transcriptId = java.util.UUID.randomUUID().toString()
         if (!valid()) {
             preopened.getAndSet(null)?.close("invalid before send")
@@ -331,30 +408,48 @@ class TalkController(
         val opened = preopened.getAndSet(null)
         val handoff = opened?.takeIf { it.session === live && it.chat == chat }
         if (handoff == null) opened?.close("session changed")
-        status.trace.tasks.submit(android.os.SystemClock.uptimeMillis(), id)
-        val voiceContinuing = app.journal.startDialogue()
-        if (!voiceContinuing) onTaskChanged(app.journal.currentTaskId)
-        val evaluation = app.evaluation.submit(null, voiceContinuing, listenStart, SystemClock.elapsedRealtime() - (SystemClock.uptimeMillis() - listenStart))
-        app.evaluation.voiceTiming(evaluation,listenStart,listenEnd)
+        status.trace.tasks.submit(SystemClock.uptimeMillis(), id)
+        val identity = app.journal.startDialogue(pairingScope(), live.connectionGeneration)
+        if (!identity.continuing) onTaskChanged(identity.taskId)
+        val evaluation = app.evaluation.submit(
+            null, identity.continuing, listenStart,
+            SystemClock.elapsedRealtime() - (SystemClock.uptimeMillis() - listenStart),
+            identity.taskId,
+        )
+        app.evaluation.voiceTiming(evaluation, listenStart, listenEnd)
+        val capped = AtomicBoolean(false)
         var result = "INTERRUPTED"
-        val outcome = try { awaitTurn { VoiceTurn(
-            session = live,
-            keepListening = { pendingWork(id) }, milestone = { milestone(id, evaluation, it) },
-            onHeard = heard@{ heard ->
-                if (!valid()) return@heard
-                if (valid()) app.evaluation.utterance(evaluation,heard,false)
-                if (valid()) { app.journal.goals(heard, voiceContinuing); app.chat.add(heard, mine = true, id = transcriptId) }
-                if (turns.get() == id && status.talk.value == TalkPhase.SENDING) phase(id, TalkPhase.THINKING)
-            },
-            onReply = reply@{ text ->
-                if (!valid()) return@reply
-                receive(id,evaluation,text)
-            },
-        ).run(chat, node, note.pcm, handoff) }.also {
-            result = if (it == null) "TIMEOUT" else if (it is VoiceTurn.Outcome.Replied) "DONE" else if (it is VoiceTurn.Outcome.NoReply) "NO_REPLY" else "FAILED"
-        } } finally {
+        val outcome = try {
+            awaitTurn {
+                VoiceTurn(
+                    session = live,
+                    keepListening = { pendingWork(id, identity) },
+                    milestone = { milestone(id, identity, evaluation, it, capped) },
+                    finalObservation = { identity == app.journal.currentIdentity && app.journal.noteListReached },
+                    subscriptionNeed = { subscriptionNeed(id, identity) },
+                    onHeard = heard@{ heard ->
+                        if (!valid()) return@heard
+                        app.evaluation.utterance(evaluation, heard, false)
+                        app.journal.goals(heard, identity.continuing)
+                        app.chat.add(heard, mine = true, id = transcriptId)
+                        if (turns.get() == id && status.talk.value == TalkPhase.SENDING) phase(id, TalkPhase.THINKING)
+                    },
+                    onReply = reply@{ text ->
+                        if (!valid()) return@reply
+                        receive(id, identity, evaluation, text)
+                    },
+                ).run(chat, node, note.pcm, handoff)
+            }.also {
+                result = when (it) {
+                    null -> "TIMEOUT"
+                    is VoiceTurn.Outcome.Replied -> "DONE"
+                    is VoiceTurn.Outcome.NoReply -> "NO_REPLY"
+                    else -> "FAILED"
+                }
+            }
+        } finally {
             handoff?.close("turn finished")
-            finishDialogue(id,evaluation,result)
+            finishDialogue(id, identity, evaluation, result, capped.get())
         }
         if (!valid()) return
         if (outcome == null || outcome is VoiceTurn.Outcome.NoReply) return timeout()
@@ -367,7 +462,6 @@ class TalkController(
     }
 
     private companion object {
-        /** A press right after Start may come before the link is up. */
         const val TURN_LIMIT_MS = 125_000L
         const val CONNECT_WAIT_MS = 10_000L
         const val POLL_MS = 200L

@@ -46,6 +46,10 @@ data class TextField(
     val password: Boolean = false,
     val ref: Any? = null,
     val className: String? = null,
+    /** Valid only for comparing the result of an earlier write. */
+    val readOnlyRebound: Boolean = false,
+    /** True when rich-text child paragraphs could not be read cleanly; never overwrite unknown content. */
+    val incomplete: Boolean = false,
 )
 
 /**
@@ -53,7 +57,19 @@ data class TextField(
  * accelerated via Shizuku), and by fakes in tests. Every call returns false or null instead of throwing when the
  * phone cannot do it.
  */
-data class ScrollEvidence(val pkg: String, val window: Int, val time: Long, val y: Int, val maxY: Int)
+internal fun ScrollEvidence.record(d: InputDiagnostics?) {
+    deltaX?.let { d?.mark("scroll_delta_x", it) }
+    deltaY?.let { d?.mark("scroll_delta_y", it) }
+    if (fromIndex >= 0 && toIndex >= fromIndex && itemCount > toIndex) {
+        d?.mark("scroll_first", fromIndex)
+        d?.mark("scroll_last", toIndex)
+        d?.mark("scroll_count", itemCount)
+    }
+}
+
+data class ScrollEvidence(val pkg: String, val window: Int, val time: Long, val y: Int, val maxY: Int,
+    val x: Int = -1, val maxX: Int = -1, val deltaX: Int? = null, val deltaY: Int? = null,
+    val fromIndex: Int = -1, val toIndex: Int = -1, val itemCount: Int = -1)
 
 interface PhoneActions {
     val diagnostics: InputDiagnostics? get() = null

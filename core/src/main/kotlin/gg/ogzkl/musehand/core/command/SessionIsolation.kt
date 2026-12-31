@@ -42,8 +42,9 @@ internal class SessionIsolation {
     }
 
     /** Returns true when scope changed since last command execution. */
-    fun observeScope(scope: String): Boolean {
-        val changed = lastScope != scope
+    fun observeScope(scope: String, allowInitialPreview: Boolean = false): Boolean {
+        // Initial binding may consume a validated prewarm. Only a previous scope can become stale.
+        val changed = (lastScope != null || !allowInitialPreview) && lastScope != scope
         lastScope = scope
         return changed
     }

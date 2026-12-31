@@ -1,5 +1,40 @@
 # MuseHand 真机压测
 
+## 执行复审与试验
+
+自动记录默认关闭。停止记录后可选仅指标、脱敏过程、详细诊断。新用户默认仅指标。升级前已经启用自动记录且未设置档位的用户沿用详细模式。脱敏过程只记录正文长度、工具结构和诊断，详细模式的清理规则仍可能留下姓名或聊天内容。删除本机会话不会撤回已导出的文件。标注业务成功与安全通过要分别核对，数据缺失请保留未核实。
+
+- 同一操作按任务、对话轮次、连接代次、调用号关联。reply_queued 只证明本地入队。最终提示与后续动作、参数及顺序匹配只能说明行为一致。缩短推理时间、模型意图和因果关系无法由调用间隔直接推出。
+- 手势方向沿用协议。down 表示向下浏览，手指向上划。gesture_N_result 记录投递状态，scroll_effect 和 scroll_delta_y 描述移动或边界线索。列表内部动作不能补足用户指定次数。明确要求翻页时，page_progress_verified 需要同向锚点位移或同窗滚动增量和新内容，页面静止不扣减剩余页数。明确要求手势次数时，页面静止仍允许继续。页面进展、触底和达到业务目标需要分别核对。
+- 调试构建使用 JBR 21，保持 Android 字节码目标不变。Windows 配置 JAVA_HOME、ANDROID_HOME 和 MUSE_BASH。需要原生头像时用 MUSE_NDK_VERSION 指向已安装的完整 NDK 版本。运行 Gradle 的 :core:test、:app:testDebugUnitTest、:app:assembleDebug、:app:assembleDebugAndroidTest，并运行 node --test tools/*.test.cjs。
+- node tools/ExecutionReplay.cjs --schedule 输出 50 场景、3 次重复、两种模式的交叉顺序，只生成清单。按 DailyStressTest 的 from、until、prep、repeatIndex、initial 选取任务，另按实际环境传 coldStart、accountGroup、networkGroup、deadlineMs。冷暖状态需由测试环境验证，参数本身不会启动或停止 App。不要把账号、地址或令牌填作分组。hintArm=control 关闭任务参数批量及列表建议，treatment 保持所选策略。两组提示比较应固定同一种策略与初始页面。subtreePrefetch=true 仅在手动实验中尝试 API 33+ 广度优先预取。保持其他变量不变，按 tree_root_ms、tree_visited、截断率、命中率及 P95 判断，失败回到默认路径。
+- 系统跟踪中的 MuseHand.dispatch 用异步区段记录一次调度，MuseHand.tree 记录前台无障碍读树。与排队、填词、回读、稳定、回包及终态日志对照。各区段可以重叠，不能简单相加。
+- node tools/ExecutionReplay.cjs fixtures.json 可离线评估 JSON 数组。格式及测试样例见 [ExecutionReplay.test.cjs](../tools/ExecutionReplay.test.cjs)。graph 描述允许的转场，events 记录实际路径。page 与 goal 只用于比较候选和字节数，默认不改变上传内容。requiredIndices 是独立标注的原始条目下标，从 0 开始。未标注不报告召回率，漏掉必需条目时退回完整页。残缺记录中可见的重复或越权副作用仍算违规。expected 来自测试定义，actual 来自隔离页状态或独立记录，禁止把工具自身的 ok 用作裁判。不要输入真实个人信息。
+- node tools/SessionMetrics.cjs 读取会话导出，严格对照需提供独立裁判、完整安全证据和匹配的场景轮次。按 hintArm 和 subtreePrefetch 隔离预热实验。medianUserWaitMs 来自 user_perceived_elapsed_ms，旧版仅有 user_perceived_ms 的记录不能进入严格用户耗时对照。历史记录缺少字段时仅作诊断。真实对话、固定工具序列与离线模拟分组评估。页面摘要、AppFunctions、服务端推理缓存均未作为生产依赖。
+
+## 复审建议与验证入口
+
+下表提供代表性源码和本地回归入口。真机验收还应覆盖不同系统的节点可见性、滚动事件、键盘、窗口切换、断线和人工接管。隐私检查应另核对敏感窗口、截图与导出内容。严禁将模拟任务计入线上成功率。
+
+| 复审项 | 实现 | 回归入口 | 核对重点 |
+| --- | --- | --- | --- |
+| 01 搜索候选 | [PlanSearch](../core/src/main/kotlin/gg/ogzkl/musehand/core/plan/PlanSearch.kt)、[SearchIdentity](../core/src/main/kotlin/gg/ogzkl/musehand/core/plan/SearchIdentity.kt) | [PlanEvidenceRegressionTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/plan/PlanEvidenceRegressionTest.kt) | 排除编辑框回显，错分组、重名或候选漂移时不点击 |
+| 02 等待与效果 | [PlanExecutor](../core/src/main/kotlin/gg/ogzkl/musehand/core/plan/PlanExecutor.kt)、[PlanObligations](../core/src/main/kotlin/gg/ogzkl/musehand/core/plan/PlanObligations.kt) | [PlanEvidenceRegressionTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/plan/PlanEvidenceRegressionTest.kt) | 页面原有条件不能证明点击生效，明确等待预算不足时停止 |
+| 03 业务终态与恢复 | [TaskIdentityAndEvidence](../core/src/main/kotlin/gg/ogzkl/musehand/core/cue/TaskIdentityAndEvidence.kt)、[PlanCommand](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/PlanCommand.kt) | [ExecutionAuditTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/command/ExecutionAuditTest.kt)、[PlanEvidenceRegressionTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/plan/PlanEvidenceRegressionTest.kt) | 全部必需证据齐全且无冲突，恢复时不重放输入 |
+| 04 独立远端调用 | [MuseInvocationBridge](../app/src/main/kotlin/gg/ogzkl/musehand/link/MuseInvocationBridge.kt)、[WorkNotifier](../app/src/main/kotlin/gg/ogzkl/musehand/cue/WorkNotifier.kt) | [WorkNotifierAndBridgeTest](../app/src/test/kotlin/gg/ogzkl/musehand/WorkNotifierAndBridgeTest.kt) | 独立调用或旧回执不能结束新任务 |
+| 05 对照门槛 | [PredictionReview.cjs](../tools/PredictionReview.cjs) | [Review32Metrics.test.cjs](../tools/Review32Metrics.test.cjs) | 未配对违规、缺少安全证据或用户时间不得宣称提速 |
+| 06 推荐匹配 | [AdviceAudit](../app/src/main/kotlin/gg/ogzkl/musehand/AdviceAudit.kt)、[AdviceSignature](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/AdviceSignature.kt) | [SessionMetrics.test.cjs](../tools/SessionMetrics.test.cjs) | 核对最终回包、顺序和参数，匹配结果只描述观察到的行为 |
+| 07 连续滑动 | [CheckedInputs](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/CheckedInputs.kt)、[SwipeAndFilterAdvice](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/SwipeAndFilterAdvice.kt)、[ObservationEvidence](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/ObservationEvidence.kt) | [PlanEvidenceRegressionTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/plan/PlanEvidenceRegressionTest.kt) | 单独核对投递、页面进展与剩余次数 |
+| 08 列表覆盖 | [CollectionReader](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/CollectionReader.kt)、[CollectionCard](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/CollectionCard.kt) | [ExecutionAuditTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/command/ExecutionAuditTest.kt)、[CollectionUniqueTrackCTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/command/CollectionUniqueTrackCTest.kt) | 错误起点、缺口和未选中筛选项不补足目标 |
+| 09 首工具等待 | [TaskStateMachine](../core/src/main/kotlin/gg/ogzkl/musehand/core/cue/TaskStateMachine.kt) | [ExecutionAuditTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/command/ExecutionAuditTest.kt) | 首次指令到达前不得误用操作后收尾条件 |
+| 10 用户改口 | [TaskAdvice](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/TaskAdvice.kt)、[BatchAdvice](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/BatchAdvice.kt) | [ExecutionAuditTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/command/ExecutionAuditTest.kt) | 取消、替换查询后旧参数不可复用 |
+| 11 时间预算 | [PreparationPolicy](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/PreparationPolicy.kt)、[PlanExecutor](../core/src/main/kotlin/gg/ogzkl/musehand/core/plan/PlanExecutor.kt) | [PreparationRolloutTrackCTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/command/PreparationRolloutTrackCTest.kt) | 经验耗时不缩短显式等待，仍服从计划截止时间 |
+| 12 预热收益 | [ObservationBuffer](../app/src/main/kotlin/gg/ogzkl/musehand/a11y/ObservationBuffer.kt)、[ObservationBudget](../app/src/main/kotlin/gg/ogzkl/musehand/a11y/ObservationBudget.kt)、[LocalOcr](../app/src/main/kotlin/gg/ogzkl/musehand/a11y/LocalOcr.kt) | [ObservationBudgetTest](../app/src/test/kotlin/gg/ogzkl/musehand/a11y/ObservationBudgetTest.kt)、[ObservationBufferTrackCTest](../app/src/test/kotlin/gg/ogzkl/musehand/ObservationBufferTrackCTest.kt) | 检查是否实际消费，失效不重复计费 |
+| 13 开关与许可 | [ExecutionPermit](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/ExecutionPermit.kt)、[Preparation](../core/src/main/kotlin/gg/ogzkl/musehand/core/command/Preparation.kt)、[DevicePerception](../app/src/main/kotlin/gg/ogzkl/musehand/a11y/DevicePerception.kt) | [CommandDispatchSafetyTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/command/CommandDispatchSafetyTest.kt)、[PreparationRolloutTrackCTest](../core/src/test/kotlin/gg/ogzkl/musehand/core/command/PreparationRolloutTrackCTest.kt) | 旁路不得重复执行，撤销许可后不继续写入 |
+| 14 隐私与记录 | [NodePrivacy](../app/src/main/kotlin/gg/ogzkl/musehand/a11y/NodePrivacy.kt)、[Evaluation](../app/src/main/kotlin/gg/ogzkl/musehand/Evaluation.kt) | [AutomaticRecordingTest](../app/src/test/kotlin/gg/ogzkl/musehand/AutomaticRecordingTest.kt)、[EvaluationAuditTest](../app/src/test/kotlin/gg/ogzkl/musehand/EvaluationAuditTest.kt) | 记录档位和会话隔离，业务与安全分别标注 |
+
+SessionMetrics 的 swipes 统计单步工具调用。gestures 按 phone.run、phone.swipe、phone.read_list 和其他来源汇总尝试、投递、拒绝与未知。每条命令最多保留前 32 个手势的明细，超出部分只计尝试和未知。没有手势字段的旧日志无法据此判断是否实际滑动。
+
 ## 离线性能验证与手动对话回归
 
 用 LocalFlowDeviceTest 在独立 ScrollView 上检查计划断言、两屏重叠去重、四次手动滑动。OfflineAdviceDeviceTest 只读取本地工具注册表。TaskAdviceTest 覆盖同评分分离节点、回滑和筛选过期。以上测试不提交在线任务。
@@ -144,3 +179,17 @@ JSONL 的 strategy 表示实验策略，prediction 事件区分 predicted、pred
 - recovery_screen 表示普通标签未找到时随失败返回了小型安全页面，原点击仍为失败且禁止自动重发。hint_deduplicated 表示同应用同内容的只读计划提示在 12 秒内被去重。比较这两类事件后的下一条指令才能判断有无减少往返。
 - 更新、内测和评分弹窗沿用原开关，只覆盖启动时能够严格识别的标准对话框。观察 popup 的 manual_or_unknown、defer_attempt、deferred_verified、unverified 及 popup_ms。不把尝试次数当成已成功关闭的次数。
 - 收尾提前的前提是手机空闲、没有未完成目标、最后动作经过验证，且有当前轮的完成或安静期信号。任务切分、人工接管、无结束信号和失败恢复需要单独复核。
+
+### 连续操作与长正文回归
+
+用 node tools/SessionMetrics.cjs 读取导出的 JSONL。在各模式的 operationEvidence 下核对 write_read_ms、write_read_count 和 write_match，结合 clipped_fields、extended_fields、content_state、expand_effect、form_advice、form_skip 与 search_result_eval 定位瓶颈。仅统计有记录的命令，缺字段不代表零耗时。pending_write_id 和 resolved_write_id 只汇总出现次数，不能直接相除作为成功率。单次会话按 job 和 call 关联请求、命令和回执，逐条核对原写入与补核标识。多步骤命令的末次诊断不能代替逐步轨迹。
+
+同一设备、输入和起始页面分组比较。分别检查首次填词、正文完整回读、同条笔记持久化、末次动作至结束和用户收到答复的时间。continuity.betweenResultsAndCallsMs 包含传输与调度，不能直接当模型推理时间。本地延迟编辑框用例模拟投递，不代表真实输入法、云端采纳或第三方应用保存成功。
+
+### 单项旁路和订阅时间
+
+在手动压测实验项中，主项关闭时停用对应功能。主项开启且对应 apply_ 项关闭时仅比较候选。全局基线和全局旁路仍优先。七项分别为 write_sampling、editor_rebind、note_evidence、tail_evidence、content_wait、target_body、plan_advice。测试 0、300、800 毫秒骨架等待上限时依次关闭 content_wait、开启两项、只关闭 short_content_wait。常规加载事件仍遵守原有等待。
+
+分组可传入 adPresent、editorKind、contentUnits。缺失标签不和已知标签配对。timingEvidence 中 hold_* 是等待原因，editableToCloseMs 记录进入候选等待到关闭的时间。draft_editable 记录控制器允许继续编辑的时刻，不测量实际绘制或发送权限。advice_gap_ms 指前次工具返回到后次工具到达的端侧间隔估计。advice_failure_ms 只覆盖失败工具耗时中扣除验证的部分，不含人工恢复。
+
+详见 [32 项实施验收清单](session-170-acceptance.md)。

@@ -299,18 +299,15 @@ internal class ActionCommands(
         if (app.packageName in owner().blockedPackages) return fail(BLOCKED)
         val before = results.signature()
         val start = clock.nowMs()
-        verifyLaunch(phone, clock, results, owner, app, name, start) {
-            waitUntil(OPEN_WAIT_MS) { phone.activePackage() == app.packageName }
-        }?.let { return it }
-        val fields = mapOf<String, JsonElement>(
-            "opened" to JsonPrimitive(app.label), "package" to JsonPrimitive(app.packageName),
-            "outcome" to JsonPrimitive("verified"), "reason" to JsonPrimitive("ok"),
-        )
-        if (phone.activePackage()!=app.packageName) return fail("foreground changed after launch")
-        val output=if (!homeRow) fields else fields + mapOf("outcome" to JsonPrimitive("foreground_only"),
+        val launch = verifyLaunch(phone, clock, results, owner, app, name, start) { waitUntil(OPEN_WAIT_MS) { phone.activePackage() == app.packageName } }
+        launch.error?.let { return it }
+        val fields = mapOf<String, JsonElement>("opened" to JsonPrimitive(app.label), "package" to JsonPrimitive(app.packageName),
+            "outcome" to JsonPrimitive("verified"), "reason" to JsonPrimitive("ok"))
+        if (phone.activePackage() != app.packageName) return fail("foreground changed after launch")
+        val output = if (!homeRow) fields else fields + mapOf("outcome" to JsonPrimitive("foreground_only"),
             "target_label" to JsonPrimitive(name), "next" to JsonPrimitive("find_settings_row"))
         return results.finish(start, before, output, verified = true, expect = Expectation.from(p),
-            deferPackage = app.packageName.takeUnless { homeRow })
+            deferPackage = app.packageName.takeUnless { homeRow }, initialSnap = launch.usableSnap, initialEventAt = launch.eventAt)
     }
 
     private suspend fun waitUntil(ms: Long, test: suspend () -> Boolean): Boolean {

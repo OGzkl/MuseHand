@@ -53,17 +53,27 @@ class WorkCue {
     }
 
     /** Only the matching completed dialogue may consume its quiet window. */
-    fun finishTurn(time: Double, active: Int, phase: TalkPhase, sending: Boolean, complete: Boolean,
-                   quietTurn: Boolean, readOnly: Boolean, verified: Boolean, evidenceComplete:Boolean=false): Event? {
+    fun finishTurn(
+        time: Double,
+        active: Int,
+        phase: TalkPhase,
+        sending: Boolean,
+        complete: Boolean,
+        quietTurn: Boolean,
+        readOnly: Boolean,
+        verified: Boolean,
+        evidenceComplete: Boolean = false,
+        strictVerified: Boolean = false,
+    ): Event? {
         val end = lastEnd ?: return null
         if (active != 0 || !working || sending) return null
         val after = time - end.first
         val reply = lastReply
-        if (complete && evidenceComplete && verified && end.second && phase==TalkPhase.IDLE && after>=0.5)
+        if (complete && evidenceComplete && verified && end.second && phase == TalkPhase.IDLE && after >= 0.5)
             return finish(true)
-        if (verified && evidenceComplete && quietTurn && end.second && phase==TalkPhase.IDLE &&
-            after >= (if (readOnly) 1.2 else 1.6) && (reply==null || time-reply>=0.6)) return finish(true)
-        if (readOnly && end.second && reply != null && (complete || quietTurn)) {
+        if (verified && evidenceComplete && quietTurn && end.second && phase == TalkPhase.IDLE &&
+            after >= (if (readOnly) 1.2 else 1.6) && (reply == null || time - reply >= 0.6)) return finish(true)
+        if (readOnly && (!strictVerified || verified) && end.second && reply != null && (complete || quietTurn)) {
             val grace = when {
                 complete -> 0.0
                 verified -> 1.6
@@ -84,7 +94,7 @@ class WorkCue {
             if (quietTurn && after >= QUIET_S) return finish(true)
         }
         if (!complete && after < 10.0) return null
-        return check(time,active,phase)
+        return check(time, active, phase)
     }
 
     fun check(time: Double, commandsAtWork: Int, phase: TalkPhase): Event? {
@@ -115,7 +125,7 @@ class WorkCue {
     companion object {
         /** Muse thinks a few seconds between two tool calls: shorter splits one job in two, longer delays the cue. */
         const val QUIET_S = 6.0
-        /** Muse calls a tool within 1–2 s of announcing it; also require quiet since the last tool. */
+        /** Muse calls a tool within 1-2 s of announcing it; also require quiet since the last tool. */
         const val REPLY_GRACE_S = 2.5
         /** Bound on the silence when Muse never replies after its last command. */
         const val LONGEST_WAIT_S = 30.0
@@ -132,7 +142,7 @@ class WorkCue {
 object TalkPress {
     enum class Action { START_LISTENING, SEND_NOW, NEW_TURN }
 
-    /** Listening → send now. Otherwise a new turn; Muse's work on the phone goes on (a press never stops it). */
+    /** Listening -> send now. Otherwise a new turn; Muse's work on the phone goes on (a press never stops it). */
     fun action(phase: TalkPhase): Action = when (phase) {
         TalkPhase.LISTENING -> Action.SEND_NOW
         TalkPhase.IDLE -> Action.START_LISTENING

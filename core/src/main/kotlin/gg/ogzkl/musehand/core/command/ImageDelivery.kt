@@ -29,7 +29,9 @@ internal fun screenRows(s:ScreenSnapshot, compact:Boolean, detailed:Boolean, pre
     val rows = if (compact) ScreenItems.collapseRows(s.items) else s.items
     val texts = ScreenItems.toJson(rows,detailed,s.height,prefer?.take(100),compact,s.packageName,true,d)
     payload["texts"] = texts
-    payload["truncated"] = kotlinx.serialization.json.JsonPrimitive(s.incomplete || texts.size < rows.size)
+    payload["truncated"] = kotlinx.serialization.json.JsonPrimitive(
+        s.incomplete || texts.size < rows.size || rows.any { it.textClipped } || s.items.any { it.textClipped },
+    )
     payload["retained"] = kotlinx.serialization.json.JsonPrimitive(texts.size)
     d?.mark("output_nodes",texts.size)
     d?.mark("tree_incomplete",s.incomplete)

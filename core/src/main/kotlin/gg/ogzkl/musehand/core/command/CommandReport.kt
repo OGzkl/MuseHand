@@ -130,7 +130,7 @@ private fun optimizationMetrics(body: JsonObject?): Map<String,String> = buildMa
     if (body.containsKey("resume_after")) put("resume_offered","true")
     for (k in listOf("pages","moved_pages","scrolls","duplicates","merged","uncertain","remaining_steps","verified_samples","executed_steps","completed_steps","total_steps"))
         (body[k] as? JsonPrimitive)?.intOrNull?.let { put(k,it.toString()) }
-    for (k in listOf("reversed","page_verified","plan_verified","route_available","navigation_verified","already_satisfied","expect_matched","partial","stable_read_reused"))
+    for (k in listOf("committed","reversed","page_verified","plan_verified","route_available","navigation_verified","already_satisfied","expect_matched","partial","stable_read_reused"))
         (body[k] as? JsonPrimitive)?.booleanOrNull?.let { put(k,it.toString()) }
     for (k in listOf("route","receipt","method","stopped_by"))
         (body[k] as? JsonPrimitive)?.content?.takeIf { it.matches(Regex("[A-Za-z_]{1,36}")) }?.let { put(k,it) }

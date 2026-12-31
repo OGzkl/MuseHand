@@ -40,6 +40,11 @@ data class ScreenItem(
     val listColumn: Int? = null,
     val dialogPart: String? = null,
     val guardedClick: Boolean = false,
+    /** Window-local revalidation only. Never exported as a selector. */
+    val nodeIdentity: String? = null,
+    val textClipped: Boolean = false,
+    /** Process-local SHA-256 digest of canonical pre-clipped text (> MAX_CHARS). Never exported to wire JSON/DSL/logs. */
+    val fullTextDigest: String? = null,
 ) {
     val centerX get() = (left + right) / 2
     val centerY get() = (top + bottom) / 2
@@ -77,13 +82,39 @@ object ScreenItems {
     /** Texts whose centres are within this share of the screen height count as one row (the iPhone's 0.015). */
     const val ROW_SHARE = 0.015
 
-    fun arrange(raw: List<ScreenItem>, width: Double, height: Double, full: Boolean = false): List<ScreenItem> {
+    fun arrange(raw: List<ScreenItem>, width: Double, height: Double, full: Boolean = false, diagnostics: InputDiagnostics? = null): List<ScreenItem> {
+        val article = raw.singleOrNull { it.text.trim() in setOf("简介","剧情简介","内容简介","摘要","Description","Synopsis") && !it.editable && !it.password }
+        val candidate = article?.let { h -> raw.singleOrNull {
+            it.app == h.app && it.windowId == h.windowId && !it.editable && !it.password && !it.hint &&
+                it.text.length > MAX_CHARS && it.top >= h.top && it.top <= h.bottom + 100 &&
+                it.width >= width * .45 && !sensitive.containsMatchIn(it.text)
+        } }
+        val body = candidate?.takeIf { diagnostics?.wantsBody() == true && !protected(raw) }
+        if (candidate != null && diagnostics != null && !protected(raw)) {
+            diagnostics.mark("body_found", true)
+            diagnostics.mark("body_raw_units", candidate.text.length)
+            diagnostics.mark("body_node_ellipsis", candidate.text.trimEnd().endsWith("…") || candidate.text.trimEnd().endsWith("..."))
+            diagnostics.mark("body_retained", body != null)
+        }
         val cleaned = raw.mapNotNull { clip(it, width, height) }
             .map { if (it.password) it.copy(text = PASSWORD_TEXT) else it }
-            .map { it.copy(text = shortened(if (it.editable || it.password) it.text.trim() else CardModel.clean(it.text))) }
+            .map { n ->
+                val keep = body != null && !n.password && !n.hint && n.text == body.text && n.top == body.top && n.left == body.left && n.app == body.app && n.windowId == body.windowId && !n.editable
+                val rawValue = if (keep) n.text else if (n.editable || n.password) n.text.trim() else CardModel.clean(n.text)
+                val value = if (keep) Utf8Length.safeTake(rawValue, 1500) else shortened(rawValue)
+                val clipped = n.textClipped || value.length < rawValue.length
+                val digest = if (!n.password && !sensitive.containsMatchIn(rawValue) && rawValue.length > MAX_CHARS) {
+                    n.fullTextDigest ?: WriteProof.digest(rawValue)
+                } else n.fullTextDigest
+                n.copy(text = value, textClipped = clipped, fullTextDigest = digest)
+            }
             .filter { it.text.isNotEmpty() || it.editable || it.clickable }
         val sorted = ScreenLayout.ordered(ScreenLayout.withoutRepeats(cleaned), height)
-        return if (full) sorted else sorted.take(MAX_ITEMS)
+        if (full || sorted.size <= MAX_ITEMS) return sorted
+        val kept = sorted.take(MAX_ITEMS)
+        if (body == null || kept.any { it.text.length > MAX_CHARS && !it.editable && !it.password }) return kept
+        val bodyItem = sorted.firstOrNull { it.text.length > MAX_CHARS && !it.editable && !it.password } ?: return kept
+        return kept.dropLast(1) + bodyItem
     }
 
     /**
@@ -107,16 +138,18 @@ object ScreenItems {
         val ranked = source.indices.sortedBy { i ->
             val item = source[i]
             when {
-                item.focused -> 0
-                item.editable -> 1
                 !prefer.isNullOrBlank() && item.text.contains(prefer, ignoreCase = true) -> 0
-                item.clickable && item.centerY >= height * .75 -> 2
-                item.clickable || item.scrollable -> 3
-                else -> 4
+                item.focused || item.dialogPart != null -> 0
+                !item.editable && !item.password && !item.clickable && item.text.length > MAX_CHARS -> 1
+                item.editable -> 2
+                item.clickable && item.centerY >= height * .75 -> 3
+                item.clickable || item.scrollable -> 4
+                else -> 5
             }
         }
         val output = arrayOfNulls<JsonObject>(source.size)
         var kept = 0
+        var keptExtended = 0
         var budget = 160 * 1024
         for (i in ranked.take(MAX_ITEMS)) {
             val obj = describe(source[i], detailed, compact, pkg)
@@ -124,14 +157,19 @@ object ScreenItems {
             if (cost <= budget) {
                 output[i] = obj
                 kept++
+                if (!source[i].editable && !source[i].password && source[i].text.length > MAX_CHARS) keptExtended++
                 budget -= cost
             }
         }
         diagnostics?.apply {
             mark("source_nodes", source.size)
-            mark("node_limit_drops", (source.size-MAX_ITEMS).coerceAtLeast(0))
-            mark("byte_limit_drops", minOf(source.size,MAX_ITEMS)-kept)
-            mark("tree_bytes",160*1024-budget)
+            mark("clipped_fields", source.count { it.textClipped })
+            val extCount = source.count { !it.editable && !it.password && it.text.length > MAX_CHARS }
+            mark("extended_fields", extCount)
+            if (extCount > 0 || snapshot()["body_found"] == "true") mark("body_in_reply", keptExtended > 0)
+            mark("node_limit_drops", (source.size - MAX_ITEMS).coerceAtLeast(0))
+            mark("byte_limit_drops", minOf(source.size, MAX_ITEMS) - kept)
+            mark("tree_bytes", 160 * 1024 - budget)
         }
         val list = ArrayList<JsonObject>(kept)
         for (obj in output) if (obj != null) list.add(obj)

@@ -23,7 +23,7 @@ internal fun EvaluationScreen(store: Evaluation, back: () -> Unit) {
     var selected by remember { mutableLongStateOf(0L) }
     var days by remember { mutableIntStateOf(30) }
     var delete by remember { mutableStateOf(false) }
-    var detailed by remember { mutableStateOf(false) }
+    val detailMode by store.detailMode.collectAsState()
     var page by remember { mutableIntStateOf(0) }
     var pendingDelete by remember { mutableLongStateOf(0L) }
     var exporting by androidx.compose.runtime.saveable.rememberSaveable { mutableLongStateOf(0L) }
@@ -52,8 +52,12 @@ internal fun EvaluationScreen(store: Evaluation, back: () -> Unit) {
         }) { Text("删除") } },
         dismissButton={ TextButton({ pendingDelete=0 }) { Text("取消") } })
     BackHandler { back() }
-    if (delete) AlertDialog(onDismissRequest = { delete = false }, title = { Text("清空全部评估记录？") },
-        confirmButton = { TextButton({ store.clear(); delete = false }) { Text("清空") } },
+    if (delete) AlertDialog(onDismissRequest = { delete = false }, title = { Text("清空全部评估与压测记录？") },
+        text = { Text("将永久删除本机所有日期的操作会话、需求、指令、页面回包、统计及标注，无法恢复。聊天记录、配对、记录设置和已导出的文件不受影响。" +
+            if (active) "清空后将继续记录新任务。" else "") },
+        confirmButton = { TextButton({ store.clear(); selected = 0L; page = 0; delete = false }) {
+            Text("确认清空", color = MaterialTheme.colorScheme.error)
+        } },
         dismissButton = { TextButton({ delete = false }) { Text("取消") } })
     val rows = remember(days,all) { all.filter { it.time >= System.currentTimeMillis()-days*86400000L } }
     Surface(Modifier.fillMaxSize()) {
@@ -62,14 +66,29 @@ internal fun EvaluationScreen(store: Evaluation, back: () -> Unit) {
             item {
                 TextButton(back) { Text("‹ 返回") }
                 Text("AI 操作评估与压测",style=MaterialTheme.typography.headlineSmall)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton({ export.launch("MuseHand-${System.currentTimeMillis()}.jsonl") }, enabled=!active || automatic) { Text("导出全部") }
+                    TextButton({ delete = true }) { Text("清空全部记录", color = MaterialTheme.colorScheme.error) }
+                }
+                if (message.isNotBlank()) Text(message)
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text("自动记录 AI 操作", Modifier.weight(1f), style=MaterialTheme.typography.titleMedium)
                     Switch(automatic, store::setAutomatic, enabled=automatic || !active)
                 }
-                Text("开启后持续记录需求、语音转写、Muse 回复、指令、页面回包、耗时和结果，重启后继续。仅保存在本机，关闭后保留历史。")
-                Text("记录可能包含地址、聊天等隐私。敏感字段会脱敏，不保存原始截图和录音。自动记录每个任务最多保存 32 MiB 工具正文。")
+                Text("记录范围 · " + detailMode.label)
+                if (!active) Row {
+                    for (level in Evaluation.Detail.entries) TextButton({ store.selectDetail(level) }) {
+                        Text((if (level == detailMode) "✓ " else "") + level.label)
+                    }
+                }
+                Text(when (detailMode) {
+                    Evaluation.Detail.METRICS -> "保存工具名、时间、结果和统计，不保存需求与页面正文。"
+                    Evaluation.Detail.REDACTED -> "保留正文长度、页面条目数量与指令类型，隐藏需求、对话、页面文本和指令参数。"
+                    Evaluation.Detail.FULL -> "记录需求、语音转写、回复、指令和页面回包。可能含姓名、地址和对话。工具正文上限 32 MiB，自动记录按任务、手动按批次计。"
+                })
+                Text("自动记录在重启后继续。数据仅存本机，关闭后保留历史，不保存截图或录音。")
                 if (automatic) {
-                    Text(if (active) "自动记录中 · 可随时导出，关闭后可清空" else "自动记录未启动，请关闭后重试")
+                    Text(if (active) "自动记录中 · 可随时导出，任务结束后可直接清空" else "自动记录未启动，请关闭后重试")
                 } else {
                 val mode by store.mode.collectAsState()
                 Text("加速策略 · ${mode.name}")
@@ -91,17 +110,10 @@ internal fun EvaluationScreen(store: Evaluation, back: () -> Unit) {
                 }
                 }
                 Text("最多保留 30 天、5000 个任务、10 万条事件。导出包含所有历史批次。")
-                if (!automatic) Row {
-                    if (!active) Checkbox(detailed, { detailed=it })
-                    Text("详细记录需求、语音转写、Muse 回复、指令和页面回包（工具正文每批约 32 MiB）。可能包含隐私，仅在测试环境开启。")
-                }
                 Row {
-                    if (!automatic) Button({ if (active) store.stop() else store.start(detailed) }) { Text(if (active) "停止记录" else "开始压测") }
+                    if (!automatic) Button({ if (active) store.stop() else store.startSelected() }) { Text(if (active) "停止记录" else "开始压测") }
                     TextButton({ store.refresh() }) { Text("刷新") }
-                    TextButton({ export.launch("MuseHand-${System.currentTimeMillis()}.jsonl") }, enabled=!active || automatic) { Text("导出全部") }
-                    TextButton({ delete=true }, enabled=!active) { Text("清空") }
                 }
-                Text(message)
                 Text(store.budget.collectAsState().value)
                 Text(store.report.collectAsState().value)
                 Row { for (d in listOf(1,7,30)) TextButton({ days=d }) { Text(if (days==d) "✓ 近${d}天" else "近${d}天") } }
@@ -125,6 +137,7 @@ internal fun EvaluationScreen(store: Evaluation, back: () -> Unit) {
                             selected = if (selected==r.id) 0 else r.id
                             page = 0
                         }) { Text("#${r.id}  ${fmt.format(Date(r.time))}  ${r.outcome}  ${r.ms} ms") }
+                        Text("预计清理日期 " + fmt.format(Date(r.time + 30L * 86400000)) + "，达到容量上限时可能提前清理")
                         Text(r.title.ifBlank { "会话 #${r.id} · 无需求摘要" },style=MaterialTheme.typography.titleMedium)
                         if (r.outcome!="ACTIVE") Row {
                             TextButton({
@@ -138,6 +151,15 @@ internal fun EvaluationScreen(store: Evaluation, back: () -> Unit) {
                             if (r.outcome!="ACTIVE") Row {
                                 for ((i,label) in listOf("失败","撤销标注","成功").withIndex())
                                     TextButton({ store.grade(r.id,i-1) }) { Text(label) }
+                            }
+                            if (r.outcome != "ACTIVE") {
+                                Text("安全复核 · 请核对误点、越权、重复写入、漏确认和滑动顺序")
+                                Row {
+                                    for ((value, label) in listOf("unknown" to "未核实", "pass" to "通过", "violation" to "违规"))
+                                        TextButton({ store.reviewSafety(r.id, value) }) {
+                                            Text((if (r.safety == value) "✓ " else "") + label)
+                                        }
+                                }
                             }
                             Text("共 ${r.events} 条事件 · 正文预览每条最多 600 字，导出可查看全部已保存内容")
                             if (r.events>25) Row {
